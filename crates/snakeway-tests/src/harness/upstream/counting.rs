@@ -1,7 +1,6 @@
 //! The counting upstream: raw request counting with a quiescence signal.
 
 use super::plain::bind_ephemeral;
-use crate::constants::HTTP_UPSTREAM_RESPONSE;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,8 +11,8 @@ use std::time::Duration;
 
 /// A counting upstream that parses raw requests on each connection until EOF
 /// or a quiet period, counts requests and connections across all
-/// connections, and answers every parsed request with the standard canned
-/// response, so an acceptance row also observes a forwarded response.
+/// connections, and answers every parsed request with a numbered response,
+/// so an acceptance row also observes a forwarded response.
 ///
 /// Parsing is byte tolerant: a request whose head never terminates ends the
 /// parse for that connection. The quiet period is a configured bound on how
@@ -32,6 +31,18 @@ pub struct CountingUpstream {
 
 impl CountingUpstream {
     pub fn start(quiet_period: Duration) -> Self {
+        Self::start_inner(quiet_period, false)
+    }
+
+    /// A counting variant that answers every request and closes the
+    /// connection after each response, so a test can observe that the proxy
+    /// honors upstream `Connection: close` by opening a new connection for
+    /// the next request.
+    pub fn start_closing(quiet_period: Duration) -> Self {
+        Self::start_inner(quiet_period, true)
+    }
+
+    fn start_inner(quiet_period: Duration, close_per_response: bool) -> Self {
         let (listener, port) = bind_ephemeral();
         let requests = Arc::new(AtomicU64::new(0));
         let connections = Arc::new(AtomicU64::new(0));
@@ -58,7 +69,7 @@ impl CountingUpstream {
                 let quiesced = Arc::clone(&quiesced_for_thread);
                 let notify_tx = notify_tx.clone();
                 thread::spawn(move || {
-                    parse_connection(stream, quiet_period, &requests);
+                    parse_connection(stream, quiet_period, &requests, close_per_response);
                     let left = {
                         let mut guard = active.lock().unwrap();
                         *guard -= 1;
@@ -112,16 +123,25 @@ impl CountingUpstream {
 }
 
 /// Parses requests on one connection until EOF, error, or a quiet period.
-/// Each parsed request increments the shared counter and draws the canned
-/// response, so a malformed head still counts if its terminator arrived.
-fn parse_connection(mut stream: TcpStream, quiet_period: Duration, requests: &AtomicU64) {
+/// Each parsed request increments the shared counter and draws a numbered
+/// response, so a test can tell which request a response belongs to. With
+/// `close_per_response`, the response carries `Connection: close` and the
+/// connection ends after it.
+fn parse_connection(
+    mut stream: TcpStream,
+    quiet_period: Duration,
+    requests: &AtomicU64,
+    close_per_response: bool,
+) {
     let _ = stream.set_read_timeout(Some(quiet_period));
     let mut buf: Vec<u8> = Vec::new();
     loop {
-        let Some(head_end) = wait_for_head(&mut stream, &mut buf) else {
+        // The head ends where the CRLFCRLF terminator ends, and the body
+        // starts there.
+        let Some(body_start) = wait_for_head(&mut stream, &mut buf) else {
             return;
         };
-        let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+        let head = String::from_utf8_lossy(&buf[..body_start]).into_owned();
         let headers: Vec<(String, String)> = head
             .split("\r\n")
             .skip(1)
@@ -130,29 +150,52 @@ fn parse_connection(mut stream: TcpStream, quiet_period: Duration, requests: &At
             .collect();
         let body_len = match header_value(&headers, "transfer-encoding") {
             Some(te) if te.to_ascii_lowercase().contains("chunked") => {
-                chunked_total(&mut stream, &mut buf, head_end)
+                chunked_total(&mut stream, &mut buf, body_start)
             }
             _ => header_value(&headers, "content-length")
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .unwrap_or(0),
         };
-        fill_until(&mut stream, &mut buf, head_end + body_len);
-        if buf.len() < head_end + body_len {
+        let body_end = body_start + body_len;
+        fill_until(&mut stream, &mut buf, body_end);
+        if buf.len() < body_end {
             return;
         }
-        requests.fetch_add(1, Ordering::SeqCst);
-        if stream.write_all(HTTP_UPSTREAM_RESPONSE).is_err() {
+        let sequence = requests.fetch_add(1, Ordering::SeqCst) + 1;
+        let response = numbered_response(sequence, close_per_response);
+        if stream.write_all(&response).is_err() {
             return;
         }
         let _ = stream.flush();
-        buf.drain(..head_end + body_len);
+        if close_per_response {
+            return;
+        }
+        buf.drain(..body_end);
     }
 }
 
+/// The canned response with a `req-N` body, so pipelined responses carry
+/// their request's position.
+fn numbered_response(sequence: u64, close_per_response: bool) -> Vec<u8> {
+    let body = format!("req-{sequence}");
+    let close_line = if close_per_response {
+        "Connection: close\r\n"
+    } else {
+        ""
+    };
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{close_line}\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// Reads until the request head terminator has arrived, and returns the body
+/// start: the offset just past the terminator.
 fn wait_for_head(stream: &mut TcpStream, buf: &mut Vec<u8>) -> Option<usize> {
     loop {
-        if let Some(end) = find_head_end(buf) {
-            return Some(end);
+        if let Some(body_start) = find_head_end(buf).map(|terminator_start| terminator_start + 4) {
+            return Some(body_start);
         }
         let mut tmp = [0u8; 4096];
         match stream.read(&mut tmp) {
@@ -192,8 +235,9 @@ fn find_crlf(buf: &[u8]) -> Option<usize> {
 
 /// Consumes one chunked body from `buf[pos..]`, including trailer lines
 /// through the terminating empty line, and returns the bytes consumed.
-/// Trailer bytes left behind would parse as a phantom next request.
-fn chunked_total(stream: &mut TcpStream, buf: &mut Vec<u8>, pos: usize) -> usize {
+/// A size line that does not parse ends the parse for this body, so a
+/// malformed stream never counts as a completed request.
+pub(super) fn chunked_total(stream: &mut TcpStream, buf: &mut Vec<u8>, pos: usize) -> usize {
     let mut cursor = pos;
     loop {
         fill_until(stream, buf, cursor + 2);
@@ -201,9 +245,11 @@ fn chunked_total(stream: &mut TcpStream, buf: &mut Vec<u8>, pos: usize) -> usize
             return buf.len() - pos;
         };
         let size_line = String::from_utf8_lossy(&buf[cursor..cursor + line_end]).into_owned();
-        let size = usize::from_str_radix(size_line.split(';').next().unwrap_or("0").trim(), 16)
-            .unwrap_or(0);
-        cursor += line_end + 2;
+        let Ok(size) = usize::from_str_radix(size_line.split(';').next().unwrap_or("0").trim(), 16)
+        else {
+            return buf.len() - pos;
+        };
+        cursor = line_end + 2;
         if size == 0 {
             return consume_trailers(stream, buf, pos, cursor);
         }

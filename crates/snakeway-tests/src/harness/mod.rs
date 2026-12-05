@@ -14,5 +14,6 @@ pub mod upstream;
 
 pub mod replay;
 
+pub use replay_http::normalize_http_newlines;
 pub use server::TestServer;
 pub use tracing::{CapturedEvent, init_test_tracing};

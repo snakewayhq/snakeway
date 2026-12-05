@@ -13,7 +13,14 @@ pub fn patch_runtime(cfg: &mut RuntimeConfig, listener_ports: &[u16], upstream_p
     patch_acme_paths(cfg);
 }
 
-fn patch_paths(cfg: &mut RuntimeConfig) {
+/// Patches listener addresses and fixture paths without touching upstream
+/// endpoints. For servers built against upstreams the test already bound.
+pub fn patch_listener_ports_only(cfg: &mut RuntimeConfig, listener_ports: &[u16]) {
+    patch_listener_ports(cfg, listener_ports);
+    patch_paths(cfg);
+}
+
+pub fn patch_paths(cfg: &mut RuntimeConfig) {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let fixtures_root = manifest_dir.join("fixtures/public");
     for route_cfg in &mut cfg.routes {

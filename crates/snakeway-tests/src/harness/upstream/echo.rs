@@ -44,9 +44,9 @@ struct ParsedRequest {
 /// Returns None when the peer closes or errors before a head arrives.
 fn read_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
     let mut buf = Vec::new();
-    let head_end = loop {
-        if let Some(end) = find_head_end(&buf) {
-            break end;
+    let body_start = loop {
+        if let Some(terminator_start) = find_head_end(&buf) {
+            break terminator_start + 4;
         }
         let mut tmp = [0u8; 4096];
         match stream.read(&mut tmp) {
@@ -56,7 +56,7 @@ fn read_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
         }
     };
 
-    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+    let head = String::from_utf8_lossy(&buf[..body_start]).into_owned();
     let mut lines = head.split("\r\n");
     let request_line = lines.next().unwrap_or_default().to_string();
     let mut headers = Vec::new();
@@ -71,13 +71,13 @@ fn read_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
 
     let body = match header_value(&headers, "transfer-encoding") {
         Some(te) if te.to_ascii_lowercase().contains("chunked") => {
-            read_chunked_body(stream, &mut buf, head_end)
+            read_chunked_body(stream, &mut buf, body_start)
         }
         _ => {
             let len = header_value(&headers, "content-length")
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .unwrap_or(0);
-            read_sized_body(stream, &mut buf, head_end, len)
+            read_sized_body(stream, &mut buf, body_start, len)
         }
     };
 
@@ -102,10 +102,11 @@ fn header_value(headers: &[(String, String)], name: &str) -> Option<String> {
 fn read_sized_body(
     stream: &mut TcpStream,
     buf: &mut Vec<u8>,
-    head_end: usize,
+    body_start: usize,
     len: usize,
 ) -> Vec<u8> {
-    while buf.len() < head_end + len {
+    let body_end = body_start + len;
+    while buf.len() < body_end {
         let mut tmp = [0u8; 4096];
         match stream.read(&mut tmp) {
             Ok(0) => break,
@@ -113,20 +114,22 @@ fn read_sized_body(
             Err(_) => break,
         }
     }
-    buf[head_end..(head_end + len).min(buf.len())].to_vec()
+    buf[body_start..body_end.min(buf.len())].to_vec()
 }
 
-fn read_chunked_body(stream: &mut TcpStream, buf: &mut Vec<u8>, head_end: usize) -> Vec<u8> {
+fn read_chunked_body(stream: &mut TcpStream, buf: &mut Vec<u8>, body_start: usize) -> Vec<u8> {
     let mut body = Vec::new();
-    let mut pos = head_end;
+    let mut pos = body_start;
     loop {
         fill_until(stream, buf, pos + 2);
         let Some(line_end) = find_crlf(&buf[pos..]) else {
             break;
         };
         let size_line = String::from_utf8_lossy(&buf[pos..pos + line_end]).into_owned();
-        let size = usize::from_str_radix(size_line.split(';').next().unwrap_or("0").trim(), 16)
-            .unwrap_or(0);
+        let Ok(size) = usize::from_str_radix(size_line.split(';').next().unwrap_or("0").trim(), 16)
+        else {
+            break;
+        };
         pos += line_end + 2;
         if size == 0 {
             break;

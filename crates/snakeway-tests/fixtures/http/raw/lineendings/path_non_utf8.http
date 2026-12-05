@@ -1,0 +1,5 @@
+GET /api/ÿþ½ HTTP/1.1
+Host: snakeway.test:8080
+User-Agent: raw-bytes-test
+Accept: */*
+

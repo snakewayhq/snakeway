@@ -18,6 +18,7 @@ mod ws;
 pub use counting::CountingUpstream;
 pub use echo::start_http_upstream_that_echoes;
 pub use fault::DripBodyUpstream;
+pub use fault::HundredThenFinalUpstream;
 pub use fault::IncompleteHeadersUpstream;
 pub use fault::KillIdleUpstream;
 pub use fault::start_chunked_response_with_trailers_upstream;

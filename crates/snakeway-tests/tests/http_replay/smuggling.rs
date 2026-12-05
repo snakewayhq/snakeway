@@ -1,170 +1,132 @@
-use super::replay_fixture;
-use snakeway_tests::constants::HTTP_REPLAY_OK_RESPONSE;
+use super::replay_fixture_exchange;
 
-/// CL.TE request smuggling test.
+/// CL.TE request smuggling, normalized replay.
 ///
-/// Technique:
-/// A request includes BOTH `Content-Length` and `Transfer-Encoding: chunked`.
-///
-/// According to RFC 9112:
-///     Transfer-Encoding takes precedence over Content-Length.
-///
-/// Historically many proxies used Content-Length while the backend server
-/// used Transfer-Encoding. That disagreement allows an attacker to hide a
-/// second HTTP request inside the body.
-///
-/// Example attack flow:
-///
-/// client → proxy → backend
-///
-/// Proxy interpretation:
-///     uses Content-Length
-///     reads 13 bytes of body
-///
-/// Backend interpretation:
-///     uses Transfer-Encoding
-///     sees chunk "0" (end of body)
-///     treats the remaining bytes as a SECOND request
-///
-/// That second request executes with the same connection context.
-///
-/// This test verifies that Snakeway does NOT proxy such a request upstream.
+/// The request carries both `Content-Length` and `Transfer-Encoding:
+/// chunked`. RFC 9112 gives Transfer-Encoding precedence; a proxy that
+/// trusts Content-Length instead desyncs from the backend. The proxy
+/// rejects the ambiguity with 400. This pins Pingora behavior through
+/// Snakeway config.
 #[test]
 fn cl_te_smuggling_should_be_rejected() {
-    let resp = replay_fixture("smuggling/cl_te.http");
+    // Arrange is inside the helper.
 
-    assert!(
-        !resp.contains(HTTP_REPLAY_OK_RESPONSE),
-        "CL.TE smuggling attempt should not be accepted or proxied"
+    // Act
+    let exchange = replay_fixture_exchange("smuggling/cl_te.http");
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(400),
+        "CL.TE smuggling attempt must be rejected with 400; got: {:?}",
+        exchange.outcome
     );
 }
 
-/// TE.CL request smuggling test.
+/// TE.CL request smuggling, normalized replay.
 ///
-/// Technique:
-/// Same idea as CL.TE but the header order is reversed:
-///
-///     Transfer-Encoding: chunked
-///     Content-Length: 4
-///
-/// Some proxies historically trusted the FIRST header they saw while
-/// backend servers trusted Transfer-Encoding regardless of order.
-///
-/// If the proxy trusts Content-Length while the backend trusts
-/// Transfer-Encoding, the request boundaries differ and a hidden
-/// request can be injected.
-///
-/// This test ensures Snakeway does not forward such ambiguous requests.
+/// The header order is reversed: `Transfer-Encoding: chunked` first, then
+/// `Content-Length`. The proxy rejects the ambiguity with 400. This pins
+/// Pingora behavior through Snakeway config.
 #[test]
 fn te_cl_smuggling_should_be_rejected() {
-    let resp = replay_fixture("smuggling/te_cl.http");
+    // Arrange is inside the helper.
 
-    assert!(
-        !resp.contains(HTTP_REPLAY_OK_RESPONSE),
-        "TE.CL smuggling attempt should not be accepted or proxied"
+    // Act
+    let exchange = replay_fixture_exchange("smuggling/te_cl.http");
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(400),
+        "TE.CL smuggling attempt must be rejected with 400; got: {:?}",
+        exchange.outcome
     );
 }
 
-/// Dual Content-Length request smuggling test.
+/// Dual Content-Length request smuggling, normalized replay.
 ///
-/// Technique:
-/// The request includes two Content-Length headers:
-///
-///     Content-Length: 5
-///     Content-Length: 10
-///
-/// Different parsers may choose:
-///     - first value
-///     - last value
-///     - reject the request
-///
-/// If the proxy and backend choose different values,
-/// the backend may read extra bytes as the start of
-/// a second hidden request.
-///
-/// Modern secure proxies MUST reject requests with
-/// conflicting Content-Length headers.
-///
-/// This test verifies Snakeway does not accept such
-/// malformed requests.
+/// Two Content-Length fields with different values: parsers may pick the
+/// first, the last, or reject. The proxy rejects with 400. This pins
+/// Pingora behavior through Snakeway config.
 #[test]
 fn dual_content_length_should_be_rejected() {
-    let resp = replay_fixture("smuggling/dual_content_length.http");
+    // Arrange is inside the helper.
 
-    assert!(
-        !resp.contains(HTTP_REPLAY_OK_RESPONSE),
-        "Duplicate Content-Length must be rejected"
+    // Act
+    let exchange = replay_fixture_exchange("smuggling/dual_content_length.http");
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(400),
+        "Duplicate Content-Length must be rejected with 400; got: {:?}",
+        exchange.outcome
     );
 }
 
-/// Obfuscated Transfer-Encoding smuggling test.
+/// Obfuscated Transfer-Encoding token, normalized replay.
 ///
-/// Technique:
-/// Use a non-standard Transfer-Encoding token (`xchunked`) that some
-/// upstream servers normalise to `chunked` while the proxy rejects or
-/// ignores the header and falls back to Content-Length.
-///
-/// If the proxy uses Content-Length (5 bytes = "hello") while the
-/// backend treats the unknown TE as chunked and reads `hello\r\n0\r\n`
-/// as two message parts, the request boundary shifts and a hidden
-/// second request can be injected.
-///
-/// Snakeway must not proxy a request with an unrecognised
-/// Transfer-Encoding alongside a Content-Length.
+/// `Transfer-Encoding: xchunked` alongside `Content-Length: 5`: an
+/// unrecognized TE token with a Content-Length is ambiguous. The proxy
+/// rejects with 400. This pins Pingora behavior through Snakeway config.
 #[test]
 fn te_obfuscated_chunked_should_be_rejected() {
-    let resp = replay_fixture("smuggling/te_chunked_obfuscated.http");
+    // Arrange is inside the helper.
 
-    assert!(
-        !resp.contains(HTTP_REPLAY_OK_RESPONSE),
-        "Obfuscated Transfer-Encoding with Content-Length must not be proxied"
+    // Act
+    let exchange = replay_fixture_exchange("smuggling/te_chunked_obfuscated.http");
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(400),
+        "Obfuscated Transfer-Encoding with Content-Length must be rejected with 400; got: {:?}",
+        exchange.outcome
     );
 }
 
-/// Leading-whitespace Transfer-Encoding smuggling variant.
+/// Leading-whitespace Transfer-Encoding value, normalized replay.
 ///
-/// Technique:
-/// `Transfer-Encoding:  chunked` (two spaces before the value) is a
-/// known bypass against WAFs and proxies that whitespace-strip header
-/// values inconsistently.  If the proxy doesn't recognise the
-/// double-spaced value as `chunked` but the backend does, the proxy
-/// may fall back to Content-Length framing, creating a desync.
-///
-/// A correctly implemented proxy must either normalise header-value
-/// whitespace and detect the conflict, or reject the ambiguous request.
+/// `Transfer-Encoding:  chunked` (two spaces before the value) is a known
+/// bypass against parsers that trim values inconsistently. The proxy
+/// rejects the ambiguity with 400. This pins Pingora behavior through
+/// Snakeway config.
 #[test]
 fn te_with_leading_whitespace_cl_should_be_rejected() {
-    let resp = replay_fixture("smuggling/te_space_before_value.http");
+    // Arrange is inside the helper.
 
-    assert!(
-        !resp.contains(HTTP_REPLAY_OK_RESPONSE),
-        "Transfer-Encoding with leading whitespace + Content-Length desync must be rejected"
+    // Act
+    let exchange = replay_fixture_exchange("smuggling/te_space_before_value.http");
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(400),
+        "Transfer-Encoding with leading whitespace and Content-Length must be rejected with 400; got: {:?}",
+        exchange.outcome
     );
 }
 
-/// Chunked-then-Content-Length pipeline injection.
+/// Chunked-then-Content-Length pipeline injection, normalized replay.
 ///
-/// Technique:
-/// A request that carries Transfer-Encoding: chunked with a chunked
-/// body that terminates immediately (chunk size 0) but also declares
-/// Content-Length: 20.
-///
-/// The 20 bytes declared by Content-Length happen to be the start of
-/// a second HTTP request (`POST /api ...`). A proxy that gives precedence
-/// to Content-Length after seeing a zero-length chunked body would forward
-/// those 20 bytes as the body, letting the hidden request prefix "bleed"
-/// into the next upstream connection slot.
-///
-/// RFC 9112 requires that when both Transfer-Encoding and Content-Length
-/// are present, Transfer-Encoding takes precedence. The proxy must
-/// reject or safely handle this ambiguity rather than forwarding the
-/// Content-Length count worth of bytes as a body.
+/// The chunked body terminates immediately (terminal chunk) while
+/// Content-Length declares the length of a second request that follows.
+/// A proxy that falls back to Content-Length after a zero-length chunked
+/// body forwards the smuggled prefix. The proxy rejects with 400. This
+/// pins Pingora behavior through Snakeway config.
 #[test]
 fn chunked_body_with_content_length_should_be_rejected() {
-    let resp = replay_fixture("smuggling/chunked_then_cl.http");
+    // Arrange is inside the helper.
 
-    assert!(
-        !resp.contains(HTTP_REPLAY_OK_RESPONSE),
-        "Chunked body combined with conflicting Content-Length must be rejected"
+    // Act
+    let exchange = replay_fixture_exchange("smuggling/chunked_then_cl.http");
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(400),
+        "Chunked body combined with conflicting Content-Length must be rejected with 400; got: {:?}",
+        exchange.outcome
     );
 }

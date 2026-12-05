@@ -110,3 +110,49 @@ fn get_with_body_should_proxy() {
         "GET with a request body should still be proxied"
     );
 }
+
+/// CONNECT is a proxy method this reverse proxy does not implement.
+///
+/// The measured posture: Pingora answers 405 Method Not Allowed and the
+/// request never reaches the upstream. This pins Pingora behavior through
+/// Snakeway config.
+#[test]
+fn connect_is_rejected_with_405() {
+    // Arrange
+    let exchange = super::with_instant_upstream(|proxy_port| {
+        super::replay_bytes_on(
+            b"CONNECT snakeway.test:443 HTTP/1.1\r\nHost: snakeway.test:443\r\n\r\n".to_vec(),
+            proxy_port,
+        )
+    });
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(405),
+        "CONNECT must be rejected with 405; got: {:?}",
+        exchange.outcome
+    );
+}
+
+/// TRACE is forwarded to the upstream like any other method: the proxy has
+/// no handling code for it, and the upstream's 200 passes through. This
+/// pins Pingora behavior through Snakeway config.
+#[test]
+fn trace_is_forwarded() {
+    // Arrange
+    let exchange = super::with_instant_upstream(|proxy_port| {
+        super::replay_bytes_on(
+            b"TRACE /api HTTP/1.1\r\nHost: snakeway.test:8080\r\n\r\n".to_vec(),
+            proxy_port,
+        )
+    });
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(200),
+        "TRACE is forwarded with no handling code; got: {:?}",
+        exchange.outcome
+    );
+}

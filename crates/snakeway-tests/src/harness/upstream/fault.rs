@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::Duration;
@@ -34,6 +34,51 @@ fn read_head(stream: &mut TcpStream) {
             Ok(n) => buf.extend_from_slice(&tmp[..n]),
         }
     }
+}
+
+/// Reads the request head and returns its bytes, so the caller can parse the
+/// framing headers the proxy forwarded.
+fn read_head_bytes(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    loop {
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            buf.truncate(end + 4);
+            return Some(buf);
+        }
+        match stream.read(&mut tmp) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+        }
+    }
+}
+
+/// The Content-Length declared in a raw head block. Zero when absent or
+/// unparseable.
+fn content_length_of(head: &[u8]) -> usize {
+    let text = String::from_utf8_lossy(head);
+    text.lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())?
+        })
+        .unwrap_or(0)
+}
+
+/// Reads up to `declared` body bytes.
+fn read_exactly(stream: &mut TcpStream, declared: usize) -> usize {
+    let mut received = 0usize;
+    let mut tmp = [0u8; 4096];
+    while received < declared {
+        match stream.read(&mut tmp) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => received += n,
+        }
+    }
+    received
 }
 
 /// An upstream that declares a Content-Length body, sends fewer bytes, then
@@ -158,19 +203,60 @@ pub fn start_incomplete_headers_upstream() -> IncompleteHeadersUpstream {
     }
 }
 
-/// An upstream that sends an interim 100 Continue followed by a final 200.
-pub fn start_hundred_then_final_upstream() -> u16 {
+/// An upstream that sends an interim 100 Continue followed by a final 200,
+/// after it has read whatever body the proxy forwarded. The body byte count
+/// is exposed on the handle, so a test proves the body reached the upstream.
+pub struct HundredThenFinalUpstream {
+    pub port: u16,
+    body_bytes: Arc<AtomicU64>,
+}
+
+impl HundredThenFinalUpstream {
+    pub fn body_bytes_received(&self) -> u64 {
+        self.body_bytes.load(Ordering::SeqCst)
+    }
+}
+
+pub fn start_hundred_then_final_upstream() -> HundredThenFinalUpstream {
     let (listener, port) = bind_ephemeral();
+    let body_bytes = Arc::new(AtomicU64::new(0));
+    let body_bytes_for_thread = Arc::clone(&body_bytes);
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            read_head(&mut stream);
+            let Some(head) = read_head_bytes(&mut stream) else {
+                continue;
+            };
+            // A real server answers an Expect: 100-continue request with the
+            // interim response before the body arrives, so the interim goes
+            // first and the body read follows it.
             let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
             let _ = stream.flush();
+            // The proxy may forward the body Content-Length framed or
+            // re-chunked, so both framings are consumed.
+            let received = if head_is_chunked(&head) {
+                let mut buf = head.clone();
+                let start = buf.len();
+                super::counting::chunked_total(&mut stream, &mut buf, start)
+            } else {
+                read_exactly(&mut stream, content_length_of(&head))
+            };
+            body_bytes_for_thread.fetch_add(received as u64, Ordering::SeqCst);
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         }
     });
-    port
+    HundredThenFinalUpstream { port, body_bytes }
+}
+
+/// Whether a raw head block carries a chunked Transfer-Encoding.
+fn head_is_chunked(head: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(head);
+    text.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && value.trim().to_ascii_lowercase().contains("chunked")
+        })
+    })
 }
 
 /// An upstream that serves requests normally, then closes the connection the
