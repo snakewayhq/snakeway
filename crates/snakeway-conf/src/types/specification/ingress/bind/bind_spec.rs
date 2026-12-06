@@ -60,6 +60,20 @@ impl Validate for BindSpec {
                 .emit();
         }
 
+        // HTTP/2 options apply only to an HTTP/2 listener.
+        if let Some(http2) = &self.http2
+            && !self.enable_http2.value
+        {
+            report
+                .error(format!(
+                    "http2 options require enable_http2 = true: {}",
+                    self.interface.value
+                ))
+                .at(http2.span)
+                .help("Set enable_http2 = true or remove the http2 block.")
+                .emit();
+        }
+
         // Redirect HTTP to HTTPS requires TLS.
         if let Some(redirect) = &self.redirect_http_to_https
             && self.tls.is_none()
@@ -310,6 +324,31 @@ mod tests {
         assert_eq!(
             report.issues()[0].help.as_deref(),
             Some("Enable TLS on the bind or disable HTTP/2.")
+        );
+    }
+
+    #[test]
+    fn http2_block_requires_enable_http2() {
+        // Arrange
+        let mut report = Report::new();
+        let mut bind = minimal_bind();
+        bind.http2 = Some(Located::detached(Http2Spec {
+            max_concurrent_streams: Some(Located::detached(5)),
+            ..Default::default()
+        }));
+
+        // Act
+        bind.validate(&mut report);
+
+        // Assert
+        assert_eq!(report.issues().len(), 1);
+        assert_eq!(
+            report.issues()[0].message,
+            "http2 options require enable_http2 = true: loopback"
+        );
+        assert_eq!(
+            report.issues()[0].help.as_deref(),
+            Some("Set enable_http2 = true or remove the http2 block.")
         );
     }
 
