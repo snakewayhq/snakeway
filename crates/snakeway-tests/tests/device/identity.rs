@@ -79,16 +79,22 @@ fn send_with_spoofed_xff(srv: &TestServer, index: u32) -> StatusCode {
         .status()
 }
 
-/// Sends a burst of requests, waits for the limiter interval to roll over,
-/// and sends one more request. Returns every response status in order.
+/// The most probes [`burst_then_probe_until_limited`] sends after the burst.
+const MAX_PROBES: u32 = 6;
+
+/// Sends a burst of requests, then sends probes half an interval apart until
+/// one is rejected or [`MAX_PROBES`] have gone out. Returns every response
+/// status in order.
 ///
-/// The limiter compares the count of the last completed interval, so a burst
-/// is rejected only after one rollover. The intervals start at the first
-/// request after the previous rollover, so a burst can be split across two
-/// intervals. Twice the budget plus two requests puts more than the budget
-/// in one of the two parts, and whichever part that is gets rejected once its
-/// interval completes.
-fn burst_then_probe_after_rollover(
+/// The limiter compares the count of the last completed interval, and it
+/// reports no count once two intervals pass without a request. The first
+/// interval starts when the limiter is created, not at the first request, so
+/// no fixed wait finds the window. A probe that arrives after an interval
+/// ends starts the next one and reads the count of the interval that ended.
+/// With probes half an interval apart, the first such probe arrives before
+/// two intervals pass. Twice the budget plus two requests puts more than the
+/// budget in one interval, even when the burst spans a rollover.
+fn burst_then_probe_until_limited(
     srv: &TestServer,
     budget: u32,
     interval: Duration,
@@ -97,8 +103,13 @@ fn burst_then_probe_after_rollover(
     let mut statuses: Vec<StatusCode> = (0..burst)
         .map(|index| send_with_spoofed_xff(srv, index))
         .collect();
-    std::thread::sleep(interval + interval / 5);
-    statuses.push(send_with_spoofed_xff(srv, burst));
+    for probe in 0..MAX_PROBES {
+        if statuses.contains(&StatusCode::TOO_MANY_REQUESTS) {
+            break;
+        }
+        std::thread::sleep(interval / 2);
+        statuses.push(send_with_spoofed_xff(srv, burst + probe));
+    }
     statuses
 }
 
@@ -121,7 +132,7 @@ fn untrusted_xff_is_ignored() {
     let srv = TestServer::start_http_upstream_with_config(&mut cfg);
 
     // Act
-    let statuses = burst_then_probe_after_rollover(&srv, 3, Duration::from_secs(1));
+    let statuses = burst_then_probe_until_limited(&srv, 3, Duration::from_secs(1));
 
     // Assert
     assert!(
