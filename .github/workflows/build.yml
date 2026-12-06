@@ -159,11 +159,12 @@ jobs:
 
       # Tests marked #[ignore] wait on long default timeouts.
       - name: Run slow integration tests
+        id: slow_integration_tests
         run: cargo nextest run --locked -p snakeway-tests --profile ci --run-ignored only
 
       - name: Publish slow integration test results
         uses: mikepenz/action-junit-report@v6
-        if: always()
+        if: always() && steps.slow_integration_tests.outcome != 'skipped'
         with:
           report_paths: target/nextest/ci/junit.xml
           check_name: Slow Integration Tests
