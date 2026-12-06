@@ -3,7 +3,7 @@
 //! The full echo upstream returns everything the proxy sent it, so tests
 //! assert on forwarded bytes rather than on a canned response.
 
-use super::plain::bind_ephemeral;
+use super::plain::{bind_ephemeral, find_head_end};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::thread;
@@ -86,10 +86,6 @@ fn read_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
         headers,
         body,
     })
-}
-
-fn find_head_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
 fn header_value(headers: &[(String, String)], name: &str) -> Option<String> {

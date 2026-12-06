@@ -1,4 +1,4 @@
-use super::{EXCHANGE_TIMEOUT, exchange, get_request};
+use super::{EXCHANGE_TIMEOUT, NO_OUTCOME, exchange, get_request, settled_counters};
 use confval::source::Located;
 use snakeway::testing_api::conf::types::{
     EndpointSpec, ServiceRouteSpec, ServiceSpec, UpstreamSettingsSpec, UpstreamSpec,
@@ -16,12 +16,12 @@ const DEFAULT_DOWNSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A client that sends part of a request head and then stalls is cut off by
 /// the default downstream read timeout, and the proxy still serves a fresh
-/// connection afterwards. This pins Pingora behavior through Snakeway
-/// config.
+/// connection afterwards. This pins a Pingora default that Snakeway does not
+/// expose as a setting.
 ///
-/// The test stalls once, for longer than the timeout. A client that drips a
-/// byte before each read times out never trips this per read timeout, so no
-/// test asserts that a drip is cut off.
+/// The test stalls once, for longer than the timeout. A client that sends
+/// one byte before each read resets this per read timeout, so no test
+/// asserts that a drip is cut off.
 #[test]
 #[ignore = "waits on the 60 second default downstream read timeout; run it with `just integration-test-slow`"]
 fn full_header_stall_is_cut_off_by_the_default_timeout() {
@@ -66,7 +66,8 @@ fn full_header_stall_is_cut_off_by_the_default_timeout() {
 /// A client that stalls in the middle of a body is answered with 400 once
 /// `client_body_timeout_seconds` passes. The echo upstream answers only after
 /// the full declared body arrives, so the client never receives an upstream
-/// response for the partial request.
+/// response for the partial request, and no outcome is recorded against the
+/// upstream.
 #[test]
 fn body_stall_past_the_client_body_timeout_is_answered_with_400() {
     // Arrange
@@ -77,6 +78,7 @@ fn body_stall_past_the_client_body_timeout_is_answered_with_400() {
     let mut cfg = ConfigBuilder::default()
         .with_single_upstream_ingress(echo_port as i64)
         .with_request_filter(filter)
+        .with_admin_ingress()
         .build();
     let srv = TestServer::start_with_bound_upstreams(&mut cfg);
     let partial =
@@ -102,6 +104,10 @@ fn body_stall_past_the_client_body_timeout_is_answered_with_400() {
     assert!(
         !String::from_utf8_lossy(&stalled.raw).contains("request_line"),
         "the client must not receive a response from the upstream"
+    );
+    assert_eq!(
+        settled_counters(&srv, echo_port, 1, EXCHANGE_TIMEOUT),
+        NO_OUTCOME
     );
 }
 

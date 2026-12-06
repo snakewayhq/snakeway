@@ -4,6 +4,12 @@ use crate::constants::HTTP_UPSTREAM_RESPONSE;
 use std::net::TcpListener;
 use std::thread;
 
+/// The index where the blank line that ends a request head starts, if the
+/// buffer holds a complete head.
+pub(super) fn find_head_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
 pub(super) fn bind_ephemeral() -> (TcpListener, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("failed to bind upstream");
     let port = listener.local_addr().expect("no local addr").port();

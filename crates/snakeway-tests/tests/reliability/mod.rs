@@ -2,6 +2,7 @@ mod chunked;
 mod client_abort;
 mod pool;
 mod redirect;
+mod retries;
 mod timeouts;
 mod upstream_faults;
 
@@ -91,9 +92,9 @@ pub fn fault_and_healthy_config(fault_port: u16) -> ConfigBuilder {
         .with_admin_ingress()
 }
 
-/// The admin upstreams view counters for the upstream on `port`.
+/// The admin upstreams view counters and health for the upstream on `port`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UpstreamCounters {
+pub struct UpstreamStatus {
     pub active: u64,
     pub total: u64,
     pub successes: u64,
@@ -103,7 +104,7 @@ pub struct UpstreamCounters {
 
 /// One request that failed on an upstream whose health check threshold is
 /// one, so the failure also marks the upstream unhealthy.
-pub const ONE_FAILURE: UpstreamCounters = UpstreamCounters {
+pub const ONE_FAILURE_UNHEALTHY: UpstreamStatus = UpstreamStatus {
     active: 0,
     total: 1,
     successes: 0,
@@ -112,7 +113,7 @@ pub const ONE_FAILURE: UpstreamCounters = UpstreamCounters {
 };
 
 /// One request that succeeded on a healthy upstream.
-pub const ONE_SUCCESS: UpstreamCounters = UpstreamCounters {
+pub const ONE_SUCCESS: UpstreamStatus = UpstreamStatus {
     active: 0,
     total: 1,
     successes: 1,
@@ -122,7 +123,7 @@ pub const ONE_SUCCESS: UpstreamCounters = UpstreamCounters {
 
 /// One request that ended because of the client, with no outcome recorded
 /// against the upstream, which stays healthy.
-pub const NO_OUTCOME: UpstreamCounters = UpstreamCounters {
+pub const NO_OUTCOME: UpstreamStatus = UpstreamStatus {
     active: 0,
     total: 1,
     successes: 0,
@@ -131,7 +132,7 @@ pub const NO_OUTCOME: UpstreamCounters = UpstreamCounters {
 };
 
 /// Reads the admin upstreams view counters for the upstream on `port`.
-pub fn upstream_counters(srv: &TestServer, port: u16) -> UpstreamCounters {
+pub fn upstream_counters(srv: &TestServer, port: u16) -> UpstreamStatus {
     let body = admin_client()
         .get(format!("{}/admin/upstreams", srv.admin_url()))
         .send()
@@ -151,7 +152,7 @@ pub fn upstream_counters(srv: &TestServer, port: u16) -> UpstreamCounters {
         .map(|(_, view)| view.clone())
         .unwrap_or_else(|| panic!("no upstream on port {port} in the view: {json}"));
     let count = |field: &str| view[field].as_u64().unwrap_or(0);
-    UpstreamCounters {
+    UpstreamStatus {
         active: count("active_requests"),
         total: count("total_requests"),
         successes: count("total_successes"),
@@ -160,26 +161,33 @@ pub fn upstream_counters(srv: &TestServer, port: u16) -> UpstreamCounters {
     }
 }
 
+/// How long [`settled_counters`] waits between two reads of the view.
+const SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
 /// Reads the counters for the upstream on `port` until `total` requests
-/// started and none is still in flight, so a test reads the outcome only
-/// after the proxy finished the request. Panics when `timeout` passes first.
+/// started, none is still in flight, and two reads in a row agree, so a test
+/// reads the outcome only after the proxy finished the request. Panics when
+/// `timeout` passes first.
 pub fn settled_counters(
     srv: &TestServer,
     port: u16,
     total: u64,
     timeout: Duration,
-) -> UpstreamCounters {
+) -> UpstreamStatus {
     let deadline = Instant::now() + timeout;
+    let mut previous = None;
     loop {
         let counters = upstream_counters(srv, port);
-        if counters.active == 0 && counters.total >= total {
+        let finished = counters.active == 0 && counters.total >= total;
+        if finished && previous == Some(counters) {
             return counters;
         }
         assert!(
             Instant::now() < deadline,
             "the upstream on port {port} did not settle at {total} requests: {counters:?}"
         );
-        std::thread::yield_now();
+        previous = Some(counters);
+        std::thread::sleep(SETTLE_POLL_INTERVAL);
     }
 }
 

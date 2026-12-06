@@ -1,6 +1,7 @@
 use super::{
-    EXCHANGE_TIMEOUT, FAULT_PATH, HEALTHY_PATH, ONE_FAILURE, ONE_SUCCESS, body_after_head,
-    exchange, get_request, response_header_values, settled_counters, start_fault_and_healthy_proxy,
+    EXCHANGE_TIMEOUT, FAULT_PATH, HEALTHY_PATH, ONE_FAILURE_UNHEALTHY, ONE_SUCCESS,
+    body_after_head, exchange, get_request, response_header_values, settled_counters,
+    start_fault_and_healthy_proxy,
 };
 use snakeway_tests::harness::replay::Outcome;
 use snakeway_tests::harness::upstream::{
@@ -39,7 +40,7 @@ fn truncated_upstream_body_reaches_the_client_short_and_then_closes() {
     );
     assert_eq!(
         settled_counters(&srv, fault_port, 1, EXCHANGE_TIMEOUT),
-        ONE_FAILURE
+        ONE_FAILURE_UNHEALTHY
     );
     let next = exchange(srv.port(), get_request(HEALTHY_PATH), EXCHANGE_TIMEOUT);
     assert_eq!(next.status(), Some(200));
@@ -70,7 +71,7 @@ fn upstream_reset_mid_response_is_recorded_as_a_failure() {
     );
     assert_eq!(
         settled_counters(&srv, fault_port, 1, EXCHANGE_TIMEOUT),
-        ONE_FAILURE
+        ONE_FAILURE_UNHEALTHY
     );
     let next = exchange(srv.port(), get_request(HEALTHY_PATH), EXCHANGE_TIMEOUT);
     assert_eq!(next.status(), Some(200));

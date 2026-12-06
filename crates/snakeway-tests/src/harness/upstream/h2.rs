@@ -4,6 +4,7 @@
 //! `/echo` mirrors the request headers into the response body,
 //! `/trailers` responds with a body and trailer fields,
 //! `/fail` resets the stream without a response,
+//! `/refuse` refuses the stream with `REFUSED_STREAM`, which a client may retry,
 //! `/hold` parks the stream until released.
 //!
 //! Every stream records its request body byte count and observed resets, so
@@ -25,6 +26,7 @@ pub struct H2Upstream {
     stream_body_bytes: Arc<Mutex<Vec<u64>>>,
     streams_reset: Arc<AtomicU64>,
     streams_completed: Arc<AtomicU64>,
+    streams_refused: Arc<AtomicU64>,
     /// Release signal for parked `/hold` streams. A release before a stream
     /// parks is still seen, because the watch value stays set.
     release_tx: Arc<watch::Sender<bool>>,
@@ -55,6 +57,11 @@ impl H2Upstream {
     /// How many streams the upstream answered.
     pub fn streams_completed(&self) -> u64 {
         self.streams_completed.load(Ordering::SeqCst)
+    }
+
+    /// How many streams the upstream refused on the `/refuse` path.
+    pub fn streams_refused(&self) -> u64 {
+        self.streams_refused.load(Ordering::SeqCst)
     }
 
     /// Releases streams parked by the `/hold` path, present and future.
@@ -90,7 +97,7 @@ impl H2Upstream {
 /// Starts an h2 over TLS upstream presenting a fresh self-signed certificate.
 pub fn start_h2_tls_upstream() -> H2Upstream {
     let (cert_pem, key_pem) = generate_upstream_identity();
-    let acceptor = Arc::new(test_upstream_tls_acceptor(&cert_pem, &key_pem));
+    let acceptor = Arc::new(test_upstream_tls_acceptor(&cert_pem, &key_pem, &[b"h2"]));
     let (listener, port) = super::plain::bind_ephemeral();
     listener
         .set_nonblocking(true)
@@ -114,6 +121,7 @@ pub fn start_h2_tls_upstream() -> H2Upstream {
         stream_body_bytes: Arc::new(Mutex::new(Vec::new())),
         streams_reset: Arc::new(AtomicU64::new(0)),
         streams_completed: Arc::new(AtomicU64::new(0)),
+        streams_refused: Arc::new(AtomicU64::new(0)),
         release_tx: Arc::clone(&release_tx),
         parked_tx: Arc::clone(&parked_tx),
         rt: Arc::clone(&rt),
@@ -123,6 +131,7 @@ pub fn start_h2_tls_upstream() -> H2Upstream {
     let stream_body_bytes = Arc::clone(&upstream.stream_body_bytes);
     let streams_reset = Arc::clone(&upstream.streams_reset);
     let streams_completed = Arc::clone(&upstream.streams_completed);
+    let streams_refused = Arc::clone(&upstream.streams_refused);
 
     thread::spawn(move || {
         rt.block_on(async {
@@ -137,6 +146,7 @@ pub fn start_h2_tls_upstream() -> H2Upstream {
                 let stream_body_bytes = Arc::clone(&stream_body_bytes);
                 let streams_reset = Arc::clone(&streams_reset);
                 let streams_completed = Arc::clone(&streams_completed);
+                let streams_refused = Arc::clone(&streams_refused);
                 let release_tx = Arc::clone(&release_tx);
                 let parked_tx = Arc::clone(&parked_tx);
                 tokio::spawn(async move {
@@ -149,6 +159,7 @@ pub fn start_h2_tls_upstream() -> H2Upstream {
                         stream_body_bytes,
                         streams_reset,
                         streams_completed,
+                        streams_refused,
                         release_tx,
                         parked_tx,
                     )
@@ -168,6 +179,7 @@ async fn serve_connection<S>(
     stream_body_bytes: Arc<Mutex<Vec<u64>>>,
     streams_reset: Arc<AtomicU64>,
     streams_completed: Arc<AtomicU64>,
+    streams_refused: Arc<AtomicU64>,
     release_tx: Arc<watch::Sender<bool>>,
     parked_tx: Arc<watch::Sender<u64>>,
 ) where
@@ -185,6 +197,7 @@ async fn serve_connection<S>(
         let stream_body_bytes = Arc::clone(&stream_body_bytes);
         let streams_reset = Arc::clone(&streams_reset);
         let streams_completed = Arc::clone(&streams_completed);
+        let streams_refused = Arc::clone(&streams_refused);
         let release_tx = Arc::clone(&release_tx);
         let parked_tx = Arc::clone(&parked_tx);
         tokio::spawn(async move {
@@ -193,6 +206,12 @@ async fn serve_connection<S>(
             let mut recv = request.into_body();
             let received = read_body(&mut recv).await;
             body_bytes.fetch_add(received.len() as u64, Ordering::SeqCst);
+
+            if path == "/refuse" {
+                streams_refused.fetch_add(1, Ordering::SeqCst);
+                respond.send_reset(h2::Reason::REFUSED_STREAM);
+                return;
+            }
 
             if path == "/fail" {
                 respond.send_reset(h2::Reason::INTERNAL_ERROR);

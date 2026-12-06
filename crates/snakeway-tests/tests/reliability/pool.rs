@@ -1,10 +1,11 @@
 use super::{
-    EXCHANGE_TIMEOUT, FAULT_PATH, UpstreamCounters, exchange, fault_and_healthy_config,
-    get_request, service, settled_counters,
+    EXCHANGE_TIMEOUT, FAULT_PATH, UpstreamStatus, exchange, fault_and_healthy_config, get_request,
+    service, settled_counters,
 };
 use confval::source::Located;
 use snakeway::testing_api::conf::types::UpstreamSettingsSpec;
 use snakeway_tests::conf::ConfigBuilder;
+use snakeway_tests::constants::TEST_HOST;
 use snakeway_tests::harness::TestServer;
 use snakeway_tests::harness::replay::Exchange;
 use snakeway_tests::harness::upstream::{
@@ -28,7 +29,7 @@ fn pool_settings() -> UpstreamSettingsSpec {
 /// second request, which the proxy writes to the killed connection.
 fn kill_between(srv: &TestServer, upstream: &KillIdleUpstream) -> (Exchange, Exchange) {
     let first = exchange(srv.port(), get_request("/api/one"), EXCHANGE_TIMEOUT);
-    upstream.kill_idle();
+    upstream.kill_open_connections();
     let second = exchange(srv.port(), get_request("/api/two"), EXCHANGE_TIMEOUT);
     (first, second)
 }
@@ -126,10 +127,47 @@ fn stale_pooled_connection_does_not_mark_the_upstream_unhealthy() {
     assert_eq!(upstream.served_request_lines(), SERVED_ONCE_EACH);
     assert_eq!(
         settled_counters(&srv, upstream.port, 3, EXCHANGE_TIMEOUT),
-        UpstreamCounters {
+        UpstreamStatus {
             active: 0,
             total: 3,
             successes: 2,
+            failures: 0,
+            healthy: true,
+        }
+    );
+}
+
+/// Pingora does not retry a POST that fails on a stale pooled connection, so
+/// the client receives 502. The upstream closed an idle connection, which is
+/// not an upstream fault, so the failed attempt records no outcome and the
+/// upstream stays healthy.
+#[test]
+fn post_on_a_stale_pooled_connection_does_not_mark_the_upstream_unhealthy() {
+    // Arrange
+    let upstream = start_kill_idle_upstream();
+    let mut cfg = fault_and_healthy_config(upstream.port)
+        .with_upstream_settings(pool_settings())
+        .build();
+    let srv = TestServer::start_with_bound_upstreams(&mut cfg);
+    let first = exchange(srv.port(), get_request("/api/one"), EXCHANGE_TIMEOUT);
+    upstream.kill_open_connections();
+    let post =
+        format!("POST /api/two HTTP/1.1\r\nHost: {TEST_HOST}:8080\r\nContent-Length: 2\r\n\r\nhi")
+            .into_bytes();
+
+    // Act
+    let second = exchange(srv.port(), post, EXCHANGE_TIMEOUT);
+
+    // Assert
+    assert_eq!(first.status(), Some(200));
+    assert_eq!(second.status(), Some(502));
+    assert_eq!(upstream.served_request_lines(), ["GET /api/one HTTP/1.1"]);
+    assert_eq!(
+        settled_counters(&srv, upstream.port, 2, EXCHANGE_TIMEOUT),
+        UpstreamStatus {
+            active: 0,
+            total: 2,
+            successes: 1,
             failures: 0,
             healthy: true,
         }

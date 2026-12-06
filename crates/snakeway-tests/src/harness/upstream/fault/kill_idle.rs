@@ -1,6 +1,6 @@
 //! The kill idle upstream: pooled connection faults for reuse tests.
 
-use super::plain::bind_ephemeral;
+use super::super::plain::{bind_ephemeral, find_head_end};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,7 +29,7 @@ pub struct KillIdleUpstream {
 impl KillIdleUpstream {
     /// Signals every open connection to close when its next request
     /// arrives.
-    pub fn kill_idle(&self) {
+    pub fn kill_open_connections(&self) {
         self.kill_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -112,9 +112,4 @@ fn wait_for_head_or_kill(
             Err(_) => return None,
         }
     }
-}
-
-/// The offset of the first CRLFCRLF in the buffer, if one arrived.
-fn find_head_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
 }

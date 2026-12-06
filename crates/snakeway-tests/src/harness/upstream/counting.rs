@@ -1,6 +1,6 @@
 //! The counting upstream: raw request counting with a quiescence signal.
 
-use super::plain::bind_ephemeral;
+use super::plain::{bind_ephemeral, find_head_end};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -213,10 +213,6 @@ fn header_value(headers: &[(String, String)], name: &str) -> Option<String> {
         .map(|(_, v)| v.clone())
 }
 
-fn find_head_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
-}
-
 /// Reads until the buffer holds at least `needed` bytes, or the peer stops.
 fn fill_until(stream: &mut TcpStream, buf: &mut Vec<u8>, needed: usize) {
     while buf.len() < needed {
@@ -229,8 +225,12 @@ fn fill_until(stream: &mut TcpStream, buf: &mut Vec<u8>, needed: usize) {
     }
 }
 
-fn find_crlf(buf: &[u8]) -> Option<usize> {
-    buf.windows(2).position(|w| w == b"\r\n")
+/// The absolute offset of the first CRLF at or after `from`.
+fn find_crlf(buf: &[u8], from: usize) -> Option<usize> {
+    buf.get(from..)?
+        .windows(2)
+        .position(|w| w == b"\r\n")
+        .map(|offset| from + offset)
 }
 
 /// Consumes one chunked body from `buf[pos..]`, including trailer lines
@@ -241,10 +241,10 @@ pub(super) fn chunked_total(stream: &mut TcpStream, buf: &mut Vec<u8>, pos: usiz
     let mut cursor = pos;
     loop {
         fill_until(stream, buf, cursor + 2);
-        let Some(line_end) = find_crlf(&buf[cursor..]) else {
+        let Some(line_end) = find_crlf(buf, cursor) else {
             return buf.len() - pos;
         };
-        let size_line = String::from_utf8_lossy(&buf[cursor..cursor + line_end]).into_owned();
+        let size_line = String::from_utf8_lossy(&buf[cursor..line_end]).into_owned();
         let Ok(size) = usize::from_str_radix(size_line.split(';').next().unwrap_or("0").trim(), 16)
         else {
             return buf.len() - pos;
@@ -271,12 +271,60 @@ fn consume_trailers(
 ) -> usize {
     loop {
         fill_until(stream, buf, cursor + 2);
-        let Some(line_end) = find_crlf(&buf[cursor..]) else {
+        let Some(line_end) = find_crlf(buf, cursor) else {
             return buf.len() - pos;
         };
         if line_end == cursor {
             return cursor + 2 - pos;
         }
         cursor = line_end + 2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{chunked_total, find_head_end};
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
+    use std::time::Duration;
+
+    const HEAD: &[u8] = b"POST /api HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+    const FIRST_CHUNK: &[u8] = b"5\r\nhello\r\n";
+    const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
+
+    /// Connects a socket pair, writes each part from the client side with a
+    /// pause between parts, and returns the server side.
+    fn server_side_of_staged_writes(parts: Vec<&'static [u8]>) -> TcpStream {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).expect("connect");
+            for part in parts {
+                client.write_all(part).expect("write");
+                client.flush().expect("flush");
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let (server, _) = listener.accept().expect("accept");
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        server
+    }
+
+    #[test]
+    fn chunked_total_waits_for_a_last_chunk_that_arrives_later() {
+        // Arrange
+        let mut stream = server_side_of_staged_writes(vec![HEAD, FIRST_CHUNK, LAST_CHUNK]);
+        let mut buf = Vec::new();
+        super::fill_until(&mut stream, &mut buf, HEAD.len());
+        let body_start = find_head_end(&buf).expect("head") + 4;
+
+        // Act
+        let body_len = chunked_total(&mut stream, &mut buf, body_start);
+
+        // Assert
+        assert_eq!(body_len, FIRST_CHUNK.len() + LAST_CHUNK.len());
     }
 }

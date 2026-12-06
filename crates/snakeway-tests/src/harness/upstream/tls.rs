@@ -6,10 +6,12 @@ use std::thread;
 /// Build a TLS acceptor for a test upstream from PEM text.
 ///
 /// The TLS config uses the ring provider directly, because a test upstream starts before
-/// the proxy installs a process-level rustls provider.
+/// the proxy installs a process-level rustls provider. `alpn` lists the protocols the
+/// upstream offers, in preference order. An empty list offers none.
 pub(super) fn test_upstream_tls_acceptor(
     cert_pem: &str,
     key_pem: &str,
+    alpn: &[&[u8]],
 ) -> tokio_rustls::TlsAcceptor {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -19,7 +21,7 @@ pub(super) fn test_upstream_tls_acceptor(
         .collect::<Result<Vec<_>, _>>()
         .expect("invalid upstream certificate PEM");
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).expect("invalid upstream key PEM");
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
     .with_safe_default_protocol_versions()
@@ -27,6 +29,7 @@ pub(super) fn test_upstream_tls_acceptor(
     .with_no_client_auth()
     .with_single_cert(certs, key)
     .expect("invalid upstream certificate and key");
+    config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
     tokio_rustls::TlsAcceptor::from(Arc::new(config))
 }
 
@@ -48,7 +51,7 @@ where
 
 /// An HTTPS upstream that presents the given PEM certificate and private key.
 pub fn start_https_upstream(cert_pem: &str, key_pem: &str) -> u16 {
-    let acceptor = test_upstream_tls_acceptor(cert_pem, key_pem);
+    let acceptor = test_upstream_tls_acceptor(cert_pem, key_pem, &[]);
     let (listener, port) = super::plain::bind_ephemeral();
     listener
         .set_nonblocking(true)
@@ -71,7 +74,7 @@ pub fn start_https_upstream(cert_pem: &str, key_pem: &str) -> u16 {
 
 /// An HTTPS upstream on a Unix domain socket. The socket is bound before this returns.
 pub fn start_unix_https_upstream(path: &std::path::Path, cert_pem: &str, key_pem: &str) {
-    let acceptor = test_upstream_tls_acceptor(cert_pem, key_pem);
+    let acceptor = test_upstream_tls_acceptor(cert_pem, key_pem, &[]);
     let listener =
         std::os::unix::net::UnixListener::bind(path).expect("failed to bind unix socket upstream");
     listener

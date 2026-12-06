@@ -1,10 +1,10 @@
-//! Fault upstreams: raw socket behavior for reliability tests.
+//! Response fault upstreams: raw socket responses for reliability tests.
 //!
 //! Each starter binds a listener before returning. Variants that react to a
 //! test signal return a handle carrying the port and the sender, so the test
 //! drives the fault at an exact moment instead of sleeping.
 
-use super::plain::bind_ephemeral;
+use super::super::plain::{bind_ephemeral, find_head_end};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
@@ -17,18 +17,7 @@ use std::time::Duration;
 /// Reads the request head (until the empty line), so the proxy considers the
 /// request fully sent before the fault applies.
 fn read_head(stream: &mut TcpStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    loop {
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            return;
-        }
-        match stream.read(&mut tmp) {
-            Ok(0) | Err(_) => return,
-            Ok(n) => buf.extend_from_slice(&tmp[..n]),
-        }
-    }
+    let _ = read_head_bytes(stream);
 }
 
 /// Reads the request head and returns its bytes, so the caller can parse the
@@ -38,7 +27,7 @@ fn read_head_bytes(stream: &mut TcpStream) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     loop {
-        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        if let Some(end) = find_head_end(&buf) {
             buf.truncate(end + 4);
             return Some(buf);
         }
@@ -232,7 +221,7 @@ pub fn start_hundred_then_final_upstream() -> HundredThenFinalUpstream {
             let received = if head_is_chunked(&head) {
                 let mut buf = head.clone();
                 let start = buf.len();
-                super::counting::chunked_total(&mut stream, &mut buf, start)
+                super::super::counting::chunked_total(&mut stream, &mut buf, start)
             } else {
                 read_exactly(&mut stream, content_length_of(&head))
             };

@@ -54,17 +54,17 @@ impl ConfigBuilder {
     /// Adds an HTTP to HTTPS redirect listener on `port` to the last bind.
     /// The test harness does not move redirect listeners to a free port, so
     /// the caller passes one.
-    pub fn with_redirect_on_last_bind(mut self, port: u16, status: i64) -> Self {
+    pub fn with_redirect_on_last_bind(mut self, port: u16, status: u16) -> Self {
         self.ingress_specs
             .last_mut()
-            .expect("no ingress specs found - cannot set a redirect")
+            .expect("no ingress specs found, so a redirect cannot be set")
             .bind
             .as_mut()
-            .expect("the last ingress has no bind - cannot set a redirect")
+            .expect("the last ingress has no bind, so a redirect cannot be set")
             .value
             .redirect_http_to_https = Some(Located::detached(RedirectSpec {
             port: Located::detached(port as i64),
-            status: Located::detached(status),
+            status: Located::detached(status as i64),
         }));
         self
     }

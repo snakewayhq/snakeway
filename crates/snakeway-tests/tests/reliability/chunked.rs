@@ -36,10 +36,11 @@ fn send_through_capture(plan: WritePlan) -> (Exchange, CaptureUpstream, TestServ
     (exchange, capture, srv)
 }
 
-/// The raw requests the capture upstream read, as text.
+/// The raw request the capture upstream read, as text. Waits for the
+/// upstream to record it.
 fn captured_text(capture: &CaptureUpstream) -> Vec<String> {
     capture
-        .captured()
+        .wait_for_captured(1, EXCHANGE_TIMEOUT)
         .iter()
         .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
         .collect()
@@ -93,8 +94,8 @@ fn request_trailers_are_accepted_and_not_forwarded() {
 
 /// A chunked body that ends without the last chunk, followed by a client
 /// half close, is rejected by a close with no response. The upstream
-/// receives the request head and no complete body, and no outcome is
-/// recorded against it, because the client sent the bad request.
+/// receives the request head and no body bytes, and no outcome is recorded
+/// against it, because the client sent the bad request.
 #[test]
 fn missing_last_chunk_is_rejected_by_a_close() {
     // Arrange
@@ -109,12 +110,7 @@ fn missing_last_chunk_is_rejected_by_a_close() {
         exchange.raw.is_empty(),
         "the client must receive no response"
     );
-    assert!(
-        captured_text(&capture)
-            .iter()
-            .all(|request| !request.contains("0\r\n\r\n")),
-        "the upstream must not receive a complete chunked body"
-    );
+    assert_eq!(captured_text(&capture), vec![FORWARDED_HEAD.to_string()]);
     assert_eq!(
         settled_counters(&srv, capture.port, 1, EXCHANGE_TIMEOUT),
         NO_OUTCOME
@@ -149,7 +145,7 @@ fn oversized_chunk_size_line_is_rejected_with_400() {
 /// removes the trailer field itself. This pins Pingora behavior through
 /// Snakeway config.
 #[test]
-fn chunked_upstream_response_with_trailers_passes_the_body_through() {
+fn chunked_upstream_response_keeps_the_body_and_drops_the_trailer_field() {
     // Arrange
     let upstream_port = start_chunked_response_with_trailers_upstream();
     let srv = start_fault_and_healthy_proxy(upstream_port);

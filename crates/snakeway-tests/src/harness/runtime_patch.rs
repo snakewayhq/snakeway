@@ -46,14 +46,26 @@ fn patch_listener_ports(cfg: &mut RuntimeConfig, listener_ports: &[u16]) {
         non_redirect_count
     );
 
-    // Patch only non-redirect listener addresses.
+    // Patch only non-redirect listener addresses. A redirect listener points
+    // at the listener it upgrades to, so its destination follows the move.
     let mut port_iter = listener_ports.iter();
+    let mut moved = Vec::new();
     for listener in cfg.listeners.iter_mut() {
         if listener.redirect.is_some() {
             continue;
         }
         if let Some(port) = port_iter.next() {
+            let old_port = listener.addr.rsplit_once(':').map(|(_, p)| p.to_string());
+            moved.extend(old_port.map(|old_port| (old_port, *port)));
             listener.addr = format!("{TEST_HOST}:{port}");
+        }
+    }
+    for redirect in cfg.listeners.iter_mut().filter_map(|l| l.redirect.as_mut()) {
+        let Some((host, old_port)) = redirect.destination.rsplit_once(':') else {
+            continue;
+        };
+        if let Some((_, new_port)) = moved.iter().find(|(port, _)| port == old_port) {
+            redirect.destination = format!("{host}:{new_port}");
         }
     }
 }

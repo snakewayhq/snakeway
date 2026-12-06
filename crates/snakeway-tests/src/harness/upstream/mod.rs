@@ -6,24 +6,23 @@
 //! exception is [`start_http_upstream_on`], which exists for tests where the
 //! proxy already carries a port and the upstream comes up later.
 
-mod capture;
 mod counting;
 mod echo;
 mod fault;
 mod grpc;
 mod h2;
-mod kill_idle;
 mod plain;
 mod tls;
 mod ws;
 
-pub use capture::CaptureUpstream;
-pub use capture::start_chunked_capture_upstream;
 pub use counting::CountingUpstream;
 pub use echo::start_http_upstream_that_echoes;
+pub use fault::CaptureUpstream;
 pub use fault::DripBodyUpstream;
 pub use fault::HundredThenFinalUpstream;
 pub use fault::IncompleteHeadersUpstream;
+pub use fault::KillIdleUpstream;
+pub use fault::start_chunked_capture_upstream;
 pub use fault::start_chunked_response_with_trailers_upstream;
 pub use fault::start_conflicting_cl_te_upstream;
 pub use fault::start_drip_body_upstream;
@@ -32,14 +31,13 @@ pub use fault::start_garbage_upstream;
 pub use fault::start_hop_by_hop_response_upstream;
 pub use fault::start_hundred_then_final_upstream;
 pub use fault::start_incomplete_headers_upstream;
+pub use fault::start_kill_idle_upstream;
 pub use fault::start_reset_mid_response_upstream;
 pub use fault::start_truncated_body_upstream;
 pub use grpc::helloworld;
 pub use grpc::start_grpc_upstream;
 pub use h2::H2Upstream;
 pub use h2::start_h2_tls_upstream;
-pub use kill_idle::KillIdleUpstream;
-pub use kill_idle::start_kill_idle_upstream;
 pub use plain::start_http_upstream;
 pub use plain::start_http_upstream_on;
 pub use plain::start_http_upstream_that_echoes_headers;
