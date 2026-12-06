@@ -35,6 +35,7 @@ pub const CONNECTION_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 pub struct RawH2 {
     stream: rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
     deadline: Instant,
+    peer_closed: bool,
 }
 
 impl RawH2 {
@@ -75,6 +76,7 @@ impl RawH2 {
         Self {
             stream,
             deadline: Instant::now() + timeout,
+            peer_closed: false,
         }
     }
 
@@ -166,6 +168,12 @@ impl RawH2 {
         Some((frame_type, flags, stream_id, payload))
     }
 
+    /// True when the last failed read ended because the peer closed the
+    /// connection or reset it, and false when it ended on the read timeout.
+    pub fn peer_closed(&self) -> bool {
+        self.peer_closed
+    }
+
     /// Returns the exchange deadline instant.
     pub fn deadline(&self) -> Instant {
         self.deadline
@@ -188,7 +196,10 @@ impl RawH2 {
         let mut cursor = 0;
         while cursor < buf.len() {
             match self.stream.read(&mut buf[cursor..]) {
-                Ok(0) => return None,
+                Ok(0) => {
+                    self.peer_closed = true;
+                    return None;
+                }
                 Ok(n) => cursor += n,
                 Err(e)
                     if e.kind() == std::io::ErrorKind::WouldBlock
@@ -197,7 +208,10 @@ impl RawH2 {
                     return None;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return None,
+                Err(_) => {
+                    self.peer_closed = true;
+                    return None;
+                }
             }
         }
         Some(())

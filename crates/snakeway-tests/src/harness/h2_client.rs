@@ -93,30 +93,38 @@ impl H2Client {
 }
 
 impl H2Stream {
-    /// Sends body bytes. Waits for flow control capacity, so a stalled
-    /// window stalls here and the test observes it through the timeout.
-    /// The send stream stays available for [`Self::reset`].
+    /// Sends body bytes, each part as soon as flow control grants capacity
+    /// for it, so a body larger than the window goes out as the peer opens
+    /// the window again. A stalled window stalls here and the test observes
+    /// it through the timeout. The send stream stays available for
+    /// [`Self::reset`].
     pub fn send_body(&self, data: &[u8], end_stream: bool) {
         self.rt.block_on(async {
             let mut guard = self.send.lock().await;
             let send = guard.as_mut().expect("send stream already taken");
-            send.reserve_capacity(data.len());
-            loop {
-                if send.capacity() >= data.len() {
-                    break;
-                }
+            let mut remaining = Bytes::copy_from_slice(data);
+            while !remaining.is_empty() {
+                send.reserve_capacity(remaining.len());
                 let granted = tokio::time::timeout(
                     Duration::from_secs(10),
                     std::future::poll_fn(|cx| send.poll_capacity(cx)),
                 )
                 .await
-                .expect("timed out waiting for flow control capacity");
-                if granted.is_none() {
-                    panic!("stream closed while waiting for capacity");
+                .expect("timed out waiting for flow control capacity")
+                .expect("stream closed while waiting for capacity")
+                .expect("flow control capacity error");
+                if granted == 0 {
+                    continue;
                 }
+                let part = remaining.split_to(granted.min(remaining.len()));
+                let last = remaining.is_empty();
+                send.send_data(part, end_stream && last)
+                    .expect("failed to send body");
             }
-            send.send_data(Bytes::copy_from_slice(data), end_stream)
-                .expect("failed to send body");
+            if data.is_empty() {
+                send.send_data(Bytes::new(), end_stream)
+                    .expect("failed to send body");
+            }
         });
     }
 
