@@ -204,7 +204,7 @@ fn large_response_body_is_streamed_without_truncation() {
 /// answers 502 once `read_timeout_seconds` passes. The lower bound proves
 /// the proxy waited for the configured timeout.
 #[test]
-fn upstream_that_hangs_does_not_block_client_forever() {
+fn upstream_read_timeout_yields_502() {
     // Arrange
     let timeout = Duration::from_secs(1);
     let mut cfg = ConfigBuilder::default()
