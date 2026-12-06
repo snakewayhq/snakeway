@@ -309,6 +309,10 @@ Pluggable storage (supported by Pingora):
 Background probe model (HTTP/TCP) independent of request traffic.
 Passive health checks already exist.
 
+### HTTP/1.1 pipelining
+
+An explicit listener setting, off by default, that enables Pingora's opt-in pipelining so pipelined requests are answered in order on the same connection.
+
 ### Additional certificate management
 
 - PostgreSQL and/or S3 certificate stores

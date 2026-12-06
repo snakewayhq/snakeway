@@ -1,9 +1,9 @@
 use crate::proxy::handlers::StaticFileHandler;
 use crate::proxy::proxy_ctx::ProxyCtx;
+use crate::proxy::traffic::UpstreamResponseSnapshot;
 use crate::proxy::traffic::headers::write_back_response_headers;
 use crate::proxy::traffic::smuggle_detection::is_cl_te_smuggling_attempt;
 use crate::proxy::traffic::upstream_intent::apply_upstream_intent;
-use crate::proxy::traffic::{BodyBytesReceived, DeclaredContentLength, UpstreamResponseSnapshot};
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -119,8 +119,9 @@ impl TrafficProxy {
 ///
 /// `Error path hooks (not in normal flow)`
 ///
-/// 16. [unused] error_while_proxy()
+/// 16. error_while_proxy()
 ///     - Called if upstream fails mid-stream
+///     - Keep Pingora's retry decision and release the guard of a stale pooled connection
 ///
 /// 17. [unused] fail_to_connect()
 ///     - Called if upstream connection cannot be established
@@ -164,9 +165,9 @@ impl ProxyHttp for TrafficProxy {
             .ok_or_else(|| Error::new(Custom("no service selected")))?;
         let service_id = ServiceId::new(service_name.as_str());
 
-        // Pingora re-enters this hook once per retry attempt. The guard in
-        // the context belongs to the previous attempt, which failed. Settle
-        // it here so it is not finalized against the new attempt's outcome.
+        // Pingora re-enters this hook once per retry attempt. A guard still in
+        // the context belongs to the previous attempt, which the upstream
+        // failed. Settle it here so the selection below sees the failure.
         if let Some(mut stale) = ctx.admission_guard.take() {
             stale.failure();
         }
@@ -261,14 +262,7 @@ impl ProxyHttp for TrafficProxy {
         Ok(())
     }
 
-    /// A method to filter and process the request body during a streaming session.
-    /// This method is currently used for running device pipeline operations on the request body.
-    ///
-    /// Additionally, when `end_of_stream` is true and a `Content-Length` header was
-    /// declared, the total bytes received are compared against the declared value.
-    /// A mismatch means the client closed the connection or timed out before sending
-    /// the full body. Forwarding a truncated body to the upstream would waste backend
-    /// resources or cause incorrect behaviour.
+    /// Counts and inspects the request body. See `filter_request_body`.
     async fn request_body_filter(
         &self,
         session: &mut Session,
@@ -279,54 +273,8 @@ impl ProxyHttp for TrafficProxy {
         let _span = ctx.request_span.clone();
         let _enter = _span.as_ref().map(|s| s.enter());
 
-        // Track total body bytes received.
-        if let Some(chunk) = body.as_ref() {
-            let counter = ctx
-                .extensions
-                .get_mut::<BodyBytesReceived>()
-                .map(|c| {
-                    c.0 += chunk.len() as u64;
-                    c.0
-                })
-                .unwrap_or_else(|| {
-                    let len = chunk.len() as u64;
-                    ctx.extensions.insert(BodyBytesReceived(len));
-                    len
-                });
-            // Use the counter to avoid an unused-variable warning.
-            let _ = counter;
-        }
-
-        // Content-Length underflow check: if the stream has ended and the
-        // client declared a Content-Length, verify that the full body arrived.
-        if end_of_stream && let Some(&DeclaredContentLength(declared)) = ctx.extensions.get() {
-            let received = ctx.extensions.get::<BodyBytesReceived>().map_or(0, |c| c.0);
-            if received < declared {
-                tracing::warn!(
-                    request_id = ctx.request_id(),
-                    declared,
-                    received,
-                    "request body underflow: client sent fewer bytes than Content-Length"
-                );
-                session.respond_error(400).await?;
-                return Err(Error::new(Custom(
-                    "request body shorter than Content-Length",
-                )));
-            }
-        }
-
-        let state = self.proxy_ctx.state();
-        match DevicePipeline::on_stream_request_body(state.devices.all(), ctx, body, end_of_stream)
-        {
-            DeviceResult::Continue => Ok(()),
-            DeviceResult::Respond(resp) => {
-                resp.write_to_session(&mut session.downstream_session).await
-            }
-            DeviceResult::Error(err) => {
-                tracing::error!("device error on_stream_request_body: {err}");
-                Err(Error::new(Custom("device error on_stream_request_body")))
-            }
-        }
+        self.filter_request_body(session, body, end_of_stream, ctx)
+            .await
     }
 
     /// Snakeway `before_proxy`, which runs inside Pingora's `upstream_request_filter`.
@@ -499,6 +447,28 @@ impl ProxyHttp for TrafficProxy {
                 Err(Error::new(Custom("device error on_stream_response_body")))
             }
         }
+    }
+
+    /// Applies Pingora's default retry decision. Pingora retries only an
+    /// idempotent request whose retry buffer is intact. An error that Pingora
+    /// marks as retryable only on a reused connection is retried only there.
+    fn error_while_proxy(
+        &self,
+        peer: &HttpPeer,
+        session: &mut Session,
+        e: Box<Error>,
+        ctx: &mut Self::CTX,
+        client_reused: bool,
+    ) -> Box<Error> {
+        self.release_admission_guard_if_stale_connection(ctx, &e, client_reused);
+        let mut e = e.more_context(format!("Peer: {peer}"));
+        if !session.req_header().method.is_idempotent() || session.as_ref().retry_buffer_truncated()
+        {
+            e.set_retry(false);
+        } else {
+            e.retry.decide_reuse(client_reused);
+        }
+        e
     }
 
     /// The final step in the Pingora request/response pipeline.

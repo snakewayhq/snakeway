@@ -1,5 +1,6 @@
-use super::{replay_fixture, replay_fixture_with_request_line_echo};
+use super::{replay_fixture_exchange, replay_fixture_with_request_line_echo};
 use snakeway_tests::constants::{FIXTURES_HTTP_DIR, HTTP_REPLAY_OK_RESPONSE};
+use snakeway_tests::harness::TestServer;
 
 /// Percent-encoded characters in the path must be forwarded intact.
 ///
@@ -105,22 +106,31 @@ fn long_query_string_should_proxy() {
     );
 }
 
-/// Paths containing dot-segments (`..`) should be normalised or
-/// forwarded safely.
+/// Paths containing dot-segments (`..`) are normalized before forwarding.
 ///
 /// RFC 3986 §5.2.4 specifies that dot-segments must be removed during
-/// resolution. A proxy that forwards `/api/../api` verbatim is
-/// acceptable if the upstream handles normalisation; what must NOT
-/// happen is the proxy crashing or returning a 500.
+/// resolution. The proxy normalizes `/api/../api` to `/api` and forwards
+/// the normalized request line, so the upstream sees the canonical path.
 #[test]
 fn dot_segment_path_should_be_handled_safely() {
-    let resp = replay_fixture("uri/dot_segment_path.http");
-    // Either normalised to /api and proxied (200) or rejected with an
-    // error (non-200) — either is a valid proxy behaviour.
-    // What is not acceptable is a hang or an empty response.
+    // Arrange
+    let mut cfg = super::minimal_config();
+    let srv = TestServer::start_http_upstream_that_echoes_request_line_with_config(&mut cfg);
+
+    // Act
+    let exchange = super::replay_normalized_on("uri/dot_segment_path.http", srv.port());
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(200),
+        "a dot-segment path is normalized and proxied; got: {:?}",
+        exchange.outcome
+    );
+    let body = String::from_utf8_lossy(&exchange.raw);
     assert!(
-        !resp.is_empty(),
-        "Proxy must respond to dot-segment paths without hanging"
+        body.contains("GET /api HTTP/1.1"),
+        "the upstream must receive the normalized request line; upstream saw: {body}"
     );
 }
 
@@ -149,40 +159,80 @@ fn unicode_encoded_query_should_proxy() {
 }
 
 /// A null byte encoded as `%00` in the path is a classic injection
-/// technique exploited against C-string–based path handling and some
+/// technique exploited against C-string-based path handling and some
 /// filesystem access routines.
 ///
-/// A reverse proxy must either reject the request or forward the
-/// percent-encoded null byte intact (NOT decode it to a literal `\0`
-/// before forwarding). Either policy is acceptable; what is
-/// unacceptable is decoding the null byte and forwarding a raw `\0`
-/// to the upstream, which could truncate the path string in some
-/// backends.
-///
-/// This test documents that the proxy at minimum does not hang or crash.
+/// Raw NUL bytes in a path are rejected during normalization. The
+/// percent-encoded form is the same byte after decoding, so the proxy must
+/// reject it too. Forwarding an encoded NUL hands a truncated path to any
+/// backend that treats the decoded byte as a terminator.
 #[test]
-fn null_byte_encoded_in_path_should_be_handled_safely() {
-    let resp = replay_fixture("uri/null_byte_in_path.http");
-    assert!(
-        !resp.is_empty(),
-        "Proxy must respond to %00 in path without crashing"
+fn null_byte_encoded_in_path_should_be_rejected() {
+    // Arrange
+    // The fixture carries `/api/%00secret`.
+
+    // Act
+    let exchange = replay_fixture_exchange("uri/null_byte_in_path.http");
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(400),
+        "a path containing %00 must be rejected with 400; got: {:?} {:?}",
+        exchange.outcome,
+        String::from_utf8_lossy(&exchange.raw)
+    );
+}
+
+/// A null byte encoded as `%00` in the query reaches any upstream that
+/// percent-decodes its query parameters, where the decoded byte can
+/// truncate a value at a C-string boundary.
+///
+/// The query normalizer rejects a raw NUL byte, so the proxy must reject the
+/// percent-encoded form too.
+#[test]
+fn null_byte_encoded_in_query_should_be_rejected() {
+    // Arrange
+    // The fixture carries `/api?name=%00secret`.
+
+    // Act
+    let exchange = replay_fixture_exchange("uri/null_byte_in_query.http");
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(400),
+        "a query containing %00 must be rejected with 400; got: {:?} {:?}",
+        exchange.outcome,
+        String::from_utf8_lossy(&exchange.raw)
     );
 }
 
 /// Double-encoded path traversal (`%2e%2e` for `..`) is a well-known
 /// bypass for path-traversal filters that only check for literal `../`.
 ///
-/// A proxy must not decode percent-encoded dot-segments and then re-
-/// evaluate the path, which would allow the bypass. It should either:
-/// - Forward the path as-is (letting the upstream handle it), or
-/// - Reject the request with a 4xx error.
-///
-/// In both cases the proxy must not crash.
+/// The proxy forwards the double-encoded path without decoding it, so no
+/// filter re-evaluation happens after a decode. The exact request line the
+/// upstream receives is pinned.
 #[test]
 fn double_encoded_path_traversal_should_be_handled_safely() {
-    let resp = replay_fixture("uri/path_traversal_encoded.http");
+    // Arrange
+    let mut cfg = super::minimal_config();
+    let srv = TestServer::start_http_upstream_that_echoes_request_line_with_config(&mut cfg);
+
+    // Act
+    let exchange = super::replay_normalized_on("uri/path_traversal_encoded.http", srv.port());
+
+    // Assert
+    assert_eq!(
+        exchange.status(),
+        Some(200),
+        "a double-encoded traversal is forwarded, not decoded; got: {:?}",
+        exchange.outcome
+    );
+    let body = String::from_utf8_lossy(&exchange.raw);
     assert!(
-        !resp.is_empty(),
-        "Proxy must respond to double-encoded path traversal without crashing"
+        body.contains("GET /api/%2e%2e/%2e%2e/etc/passwd HTTP/1.1"),
+        "the upstream must receive the double-encoded path undecoded; upstream saw: {body}"
     );
 }

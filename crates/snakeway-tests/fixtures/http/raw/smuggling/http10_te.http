@@ -1,0 +1,9 @@
+POST /api HTTP/1.0
+Host: snakeway.test:8080
+User-Agent: smuggle-test
+Transfer-Encoding: chunked
+Connection: keep-alive
+Accept: */*
+
+0
+
