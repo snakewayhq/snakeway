@@ -41,6 +41,9 @@ pub(in crate::proxy) fn apply_upstream_intent(
             upstream.insert_header(header::HOST, authority)?;
         }
         ProtocolMode::Http1 => {
+            // HTTP/2 allows `te: trailers`, but TE is hop-by-hop in HTTP/1.1
+            // (RFC 9110 §7.6.1), so it must not reach an HTTP/1.1 upstream.
+            upstream.remove_header(&header::TE);
             if !upstream.headers.contains_key(header::HOST) {
                 // An HTTP/2 downstream request carries its authority in
                 // the `:authority` pseudo-header, which never appears in
