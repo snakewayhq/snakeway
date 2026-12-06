@@ -29,7 +29,7 @@ circuit_breaker = {
   enable                     = false
 
   # Failures before tripping to Open.
-  failure_threshold          = 3
+  failure_threshold          = 5
 
   # Milliseconds the circuit stays Open.
   open_duration_milliseconds = 10000
@@ -41,7 +41,7 @@ circuit_breaker = {
   success_threshold          = 2
 
   # Count HTTP 5xx responses as failures.
-  count_http_5xx_as_failure  = false
+  count_http_5xx_as_failure  = true
 }
 ```
 
@@ -49,12 +49,18 @@ circuit_breaker = {
 
 The circuit breaker and the [health check](services.md) count the same failures.
 A failure is a transport error with the upstream, such as a refused connection, a timeout, or a connection that closes before the response ends.
+A stream that an HTTP/2 upstream refuses is also a failure.
 A 5xx response is a failure when `count_http_5xx_as_failure` is `true`.
+This field is in the `circuit_breaker` block and defaults to `true`, so the health check counts a 5xx response as a failure even when the circuit breaker is off.
+
+A client that sends its full request and then closes the connection before the upstream answers also causes a failure.
+The upstream received the whole request and did not answer while the client waited.
 
 Some requests end without an outcome for the upstream, so you will not see them as failures.
-A request ends this way when the client sends a malformed request or closes the connection before the upstream answers.
-An attempt on a pooled connection that the upstream closed while it was idle also ends this way when Snakeway retries the request on a new connection.
-Snakeway retries only idempotent requests, such as `GET`, so the same attempt for a `POST` counts as a failure.
+A request ends this way when the client sends a malformed request, stops sending its body for longer than `client_body_timeout_seconds`, or closes the connection before it sends the full request.
+An attempt on a pooled connection that the upstream closed while it was idle also ends this way.
+Snakeway retries that attempt on a new connection when the request is idempotent, such as `GET`.
+Snakeway does not retry a `POST`, so the client receives a 502.
 
 ## Fields
 

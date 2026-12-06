@@ -10,6 +10,12 @@ pub(crate) struct DeclaredContentLength(pub u64);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BodyBytesReceived(pub u64);
 
+/// Marks that the downstream client sent its full request body, stored in
+/// extensions at end of stream in `request_body_filter`. A request with no
+/// body is marked too.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RequestBodyComplete;
+
 /// Snapshot of the upstream response status and headers, stored in extensions
 /// during `upstream_response_filter` for use by `upstream_response_body_filter`.
 #[derive(Debug, Clone)]
