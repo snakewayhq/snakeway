@@ -5,6 +5,10 @@ Keep-Alive: timeout=5
 Proxy-Connection: keep-alive
 Transfer-Encoding: chunked
 Foo: bar
+TE: trailers
+Trailer: x-checksum
+Proxy-Authorization: Basic Zm9vOmJhcg==
+Proxy-Authenticate: Basic
 User-Agent: hop-test
 Accept: */*
 

@@ -18,9 +18,12 @@ fn echoed_names(exchange: &Exchange) -> Vec<String> {
 /// forwarding. The echo upstream reports the headers it received. This pins
 /// Snakeway's h1 header normalization on the wire:
 ///
-/// - Seven of the eight standard names are stripped (connection,
-///   keep-alive, proxy-authenticate, proxy-authorization, te, trailer,
-///   upgrade), and the Connection-listed token `foo` is stripped with them.
+/// - connection, keep-alive, proxy-authenticate, proxy-authorization, and te
+///   are stripped, and the Connection-listed token `foo` is stripped with
+///   them. An Upgrade header takes the upgrade path instead, which another
+///   test covers.
+/// - `trailer` is an end-to-end field (RFC 9110 section 6.6.2) and is
+///   forwarded.
 /// - `transfer-encoding` is the measured exception: the client's value is
 ///   stripped, but the proxy re-chunks the request body upstream, so the
 ///   name reappears with the proxy's own framing. This pins Pingora
@@ -53,8 +56,6 @@ fn hop_by_hop_headers_should_proxy() {
         "proxy-authenticate",
         "proxy-authorization",
         "te",
-        "trailer",
-        "upgrade",
     ] {
         assert!(
             !names.iter().any(|seen| seen == name),
@@ -68,6 +69,10 @@ fn hop_by_hop_headers_should_proxy() {
     assert!(
         names.iter().any(|seen| seen == "transfer-encoding"),
         "the proxy's own re-chunked framing carries transfer-encoding upstream; upstream saw: {names:?}"
+    );
+    assert!(
+        names.iter().any(|seen| seen == "trailer"),
+        "trailer is an end-to-end field and is forwarded; upstream saw: {names:?}"
     );
     assert!(
         names.iter().any(|seen| seen == "proxy-connection"),
