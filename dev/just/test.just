@@ -83,6 +83,10 @@ test-with-coverage-summary:
 integration-test *ARGS: fetch-pebble-ca generate-dev-certs build-wasm-test-device build-wasm-jwt-device build-wasm-fault-devices
     cargo nextest run -p snakeway-tests {{ ARGS }}
 
+# Run the slow integration tests, which are marked #[ignore] because they wait on long default timeouts
+integration-test-slow *ARGS: fetch-pebble-ca generate-dev-certs build-wasm-test-device build-wasm-jwt-device build-wasm-fault-devices
+    cargo nextest run -p snakeway-tests --run-ignored only {{ ARGS }}
+
 # Run mutation testing across the workspace. Configured in .cargo/mutants.toml.
 mutants jobs="4":
     cargo mutants -j {{ jobs }} -- -E 'not test(acme)'
