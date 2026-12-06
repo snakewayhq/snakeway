@@ -119,8 +119,9 @@ impl TrafficProxy {
 ///
 /// `Error path hooks (not in normal flow)`
 ///
-/// 16. [unused] error_while_proxy()
+/// 16. error_while_proxy()
 ///     - Called if upstream fails mid-stream
+///     - Keep Pingora's retry decision and release the guard of a retried attempt
 ///
 /// 17. [unused] fail_to_connect()
 ///     - Called if upstream connection cannot be established
@@ -499,6 +500,27 @@ impl ProxyHttp for TrafficProxy {
                 Err(Error::new(Custom("device error on_stream_response_body")))
             }
         }
+    }
+
+    /// Pingora's default retry decision: only an idempotent request whose
+    /// retry buffer is intact is retried, and only on a reused connection.
+    fn error_while_proxy(
+        &self,
+        peer: &HttpPeer,
+        session: &mut Session,
+        e: Box<Error>,
+        ctx: &mut Self::CTX,
+        client_reused: bool,
+    ) -> Box<Error> {
+        let mut e = e.more_context(format!("Peer: {peer}"));
+        if !session.req_header().method.is_idempotent() || session.as_ref().retry_buffer_truncated()
+        {
+            e.set_retry(false);
+        } else {
+            e.retry.decide_reuse(client_reused);
+        }
+        self.release_admission_guard_for_retry(ctx, &e);
+        e
     }
 
     /// The final step in the Pingora request/response pipeline.

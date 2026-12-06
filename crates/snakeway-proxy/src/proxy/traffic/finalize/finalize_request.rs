@@ -8,7 +8,7 @@ impl TrafficProxy {
         self.capture_transport_level_failure(ctx, e);
 
         // Finalize request guard...
-        self.finalize_admission_guard(ctx);
+        self.finalize_admission_guard(ctx, e);
 
         // Record metrics (no-op when OTel is disabled).
         self.record_metrics(ctx);

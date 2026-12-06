@@ -45,6 +45,17 @@ circuit_breaker = {
 }
 ```
 
+## What Counts as a Failure
+
+The circuit breaker and the [health check](services.md) count the same failures.
+A failure is a transport error with the upstream, such as a refused connection, a timeout, or a connection that closes before the response ends.
+A 5xx response is a failure when `count_http_5xx_as_failure` is `true`.
+
+Some requests end without an outcome for the upstream, so you will not see them as failures.
+A request ends this way when the client sends a malformed request or closes the connection before the upstream answers.
+An attempt on a pooled connection that the upstream closed while it was idle also ends this way when Snakeway retries the request on a new connection.
+Snakeway retries only idempotent requests, such as `GET`, so the same attempt for a `POST` counts as a failure.
+
 ## Fields
 
 | Field | Type | Default | Description |
