@@ -62,7 +62,7 @@ see [TLS Cert Management](../../administration/tls-cert-management.md).
 ### HTTP/2 settings
 
 The optional `http2` block tunes the HTTP/2 server parameters advertised to clients.
-It is only valid when `enable_http2 = true`.
+It is only valid when `enable_http2 = true`, and `config check` rejects it otherwise.
 Every field is optional: when the block (or a field) is omitted, the defaults below apply.
 Requests that exceed `max_header_list_size` are refused with status `431`.
 
@@ -75,4 +75,8 @@ Requests that exceed `max_header_list_size` are refused with status `431`.
 
 All values must be greater than zero.
 The two window sizes are capped at 2,147,483,647 bytes, which is the maximum HTTP/2 flow-control window allowed by RFC 9113.
+
+HTTP/2 can only raise the connection window above its starting size of 65,535 bytes.
+An `initial_connection_window_size` below 65535 therefore leaves the first 65,535 bytes of a connection open, and applies after the client has used them.
+From then on, the proxy refills the window only to the configured size.
 
