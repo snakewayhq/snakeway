@@ -280,7 +280,7 @@ impl TestServer {
     }
 
     /// Returns the first configured listener port.
-    pub fn port(self) -> u16 {
+    pub fn port(&self) -> u16 {
         self.base_url()
             .port_or_known_default()
             .expect("invalid port")

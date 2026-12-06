@@ -9,15 +9,10 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::Duration;
-
-/// The offset of the first CRLFCRLF in the buffer, if one arrived.
-fn find_head_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
-}
 
 /// Reads the request head (until the empty line), so the proxy considers the
 /// request fully sent before the fault applies.
@@ -257,79 +252,6 @@ fn head_is_chunked(head: &[u8]) -> bool {
                 && value.trim().to_ascii_lowercase().contains("chunked")
         })
     })
-}
-
-/// An upstream that serves requests normally, then closes the connection the
-/// moment the test signals, before parsing a further request. Every
-/// connection watches the same flag, so tests with several pooled
-/// connections can kill any of them. The connection closes without reading
-/// the bytes of a next request, which is what a pooled reuse test needs to
-/// observe.
-pub struct KillIdleUpstream {
-    pub port: u16,
-    kill: Arc<AtomicBool>,
-}
-
-impl KillIdleUpstream {
-    /// Signals every connection to close before its next parse.
-    pub fn kill_idle(&self) {
-        self.kill.store(true, Ordering::SeqCst);
-    }
-}
-
-pub fn start_kill_idle_upstream() -> KillIdleUpstream {
-    let (listener, port) = bind_ephemeral();
-    let kill = Arc::new(AtomicBool::new(false));
-    let kill_for_thread = Arc::clone(&kill);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let kill = Arc::clone(&kill_for_thread);
-            thread::spawn(move || {
-                let mut stream = stream;
-                let mut buf: Vec<u8> = Vec::new();
-                loop {
-                    if wait_for_head_or_kill(&mut stream, &mut buf, &kill).is_none() {
-                        return;
-                    }
-                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-                    let _ = stream.flush();
-                }
-            });
-        }
-    });
-    KillIdleUpstream { port, kill }
-}
-
-/// Reads one request head, or returns None when the kill flag rose first.
-/// The short read timeout makes the flag check run between every read, so a
-/// signal is seen before the next request is parsed.
-fn wait_for_head_or_kill(
-    stream: &mut TcpStream,
-    buf: &mut Vec<u8>,
-    kill: &AtomicBool,
-) -> Option<()> {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
-    loop {
-        if kill.load(Ordering::SeqCst) {
-            return None;
-        }
-        if find_head_end(buf).is_some() {
-            return Some(());
-        }
-        let mut tmp = [0u8; 4096];
-        match stream.read(&mut tmp) {
-            Ok(0) => return None,
-            Ok(n) => buf.extend_from_slice(&tmp[..n]),
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                continue;
-            }
-            Err(_) => return None,
-        }
-    }
 }
 
 /// An upstream whose response carries both Content-Length and

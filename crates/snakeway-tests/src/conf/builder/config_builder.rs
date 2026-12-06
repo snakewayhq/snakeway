@@ -2,9 +2,9 @@ use crate::constants::{CERT_SERVER_KEY, CERT_SERVER_PEM, DEFAULT_LISTENER_PORT, 
 use confval::source::Located;
 use snakeway::testing_api::conf::types::{
     AcmeChallenge, BindSpec, ConnectionRateLimitingFilterSpec, DeviceSpec, IdentityDeviceSpec,
-    IngressSpec, NetworkConnectionFilterSpec, NetworkPolicyDeviceSpec, RequestFilterDeviceSpec,
-    RequestRateLimitingDeviceSpec, ServerSpec, StructuredLoggingDeviceSpec, TlsTerminationSpec,
-    WasmDeviceSpec,
+    IngressSpec, NetworkConnectionFilterSpec, NetworkPolicyDeviceSpec, RedirectSpec,
+    RequestFilterDeviceSpec, RequestRateLimitingDeviceSpec, ServerSpec,
+    StructuredLoggingDeviceSpec, TlsTerminationSpec, UpstreamSettingsSpec, WasmDeviceSpec,
 };
 use snakeway::testing_api::conf::{load_config_from_specs, types::RuntimeConfig};
 use std::path::PathBuf;
@@ -41,6 +41,31 @@ impl Default for ConfigBuilder {
 impl ConfigBuilder {
     pub fn with_server_spec(mut self, server_spec: ServerSpec) -> Self {
         self.server_spec = server_spec;
+        self
+    }
+
+    /// Sets the server `upstream` block, which holds the upstream timeouts
+    /// and the connection pool size.
+    pub fn with_upstream_settings(mut self, settings: UpstreamSettingsSpec) -> Self {
+        self.server_spec.upstream = Some(Located::detached(settings));
+        self
+    }
+
+    /// Adds an HTTP to HTTPS redirect listener on `port` to the last bind.
+    /// The test harness does not move redirect listeners to a free port, so
+    /// the caller passes one.
+    pub fn with_redirect_on_last_bind(mut self, port: u16, status: i64) -> Self {
+        self.ingress_specs
+            .last_mut()
+            .expect("no ingress specs found - cannot set a redirect")
+            .bind
+            .as_mut()
+            .expect("the last ingress has no bind - cannot set a redirect")
+            .value
+            .redirect_http_to_https = Some(Located::detached(RedirectSpec {
+            port: Located::detached(port as i64),
+            status: Located::detached(status),
+        }));
         self
     }
 
