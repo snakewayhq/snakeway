@@ -26,6 +26,12 @@ impl Default for ManualTls {
     }
 }
 
+/// TLS toward every upstream, with the SNI the proxy sends. Verification is
+/// off, because test upstreams present a self-signed certificate.
+pub struct UpstreamTls {
+    pub sni: String,
+}
+
 /// A standalone admin listener with bearer token auth.
 pub struct AdminListener {
     pub port: u16,
@@ -47,6 +53,10 @@ pub struct ProcessConfig {
     pub listener_port: u16,
     /// One upstream port per upstream, in config order.
     pub upstream_ports: Vec<u16>,
+    /// TLS toward the upstreams. None connects in plain text.
+    pub upstream_tls: Option<UpstreamTls>,
+    /// The path prefix the service routes.
+    pub route_path: String,
     /// The listener's HTTP/2 switch. Pair `true` with `tls_manual`, because
     /// HTTP/2 without TLS fails validation.
     pub enable_http2: bool,
@@ -163,8 +173,15 @@ impl ProcessConfig {
             .upstream_ports
             .iter()
             .map(|port| {
+                let tls = match &self.upstream_tls {
+                    Some(tls) => format!(
+                        ", tls = {{ sni = \"{}\", verify = false }}",
+                        tls.sni
+                    ),
+                    None => String::new(),
+                };
                 format!(
-                    "      {{\n        weight = 1\n        endpoint = {{ host = \"127.0.0.1\", port = {port} }}\n      }},\n"
+                    "      {{\n        weight = 1\n        endpoint = {{ host = \"127.0.0.1\", port = {port}{tls} }}\n      }},\n"
                 )
             })
             .collect::<String>();
@@ -174,12 +191,13 @@ impl ProcessConfig {
              \nservices = [\n  {{\n    name = \"api\"\n\
              \n    health_check = {{\n      enable                     = false\n      failure_threshold          = 3\n      unhealthy_cooldown_seconds = 10\n    }}\n\
              \n    circuit_breaker = {{\n      enable                     = false\n      failure_threshold          = 3\n      open_duration_milliseconds = 10000\n      half_open_max_requests     = 1\n      success_threshold          = 2\n      count_http_5xx_as_failure  = false\n    }}\n\
-             \n    routes = [\n      {{\n        hosts = [\"snakeway.test\"]\n        path = \"/api\"\n      }}\n    ]\n\
+             \n    routes = [\n      {{\n        hosts = [\"snakeway.test\"]\n        path = \"{route_path}\"\n      }}\n    ]\n\
              \n    upstreams = [\n{upstreams}    ]\n  }}\n]\n",
             port = self.listener_port,
             http2 = self.enable_http2,
             tls = self.bind_tls_block(),
             filters = self.bind_filters(),
+            route_path = self.route_path,
             upstreams = upstreams,
         )
     }

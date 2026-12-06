@@ -1,19 +1,17 @@
-use super::{H2_TIMEOUT, echo_lines, start_h2_proxy, upstream_service};
+use super::{H2_TIMEOUT, echo_lines, start_h2_upstream_and_proxy};
 use snakeway_tests::constants::TEST_HOST;
 use snakeway_tests::harness::h2_client::H2Client;
-use snakeway_tests::harness::upstream::start_h2_tls_upstream;
 
 const REQUEST_BODY: &[u8] = b"end to end request body";
 
 /// An HTTP/2 client reaches an HTTP/2 upstream through the proxy. The status,
-/// a response header, and the response body arrive intact, the request body
-/// reaches the upstream in full, and the upstream sees the upstream authority
+/// a response header, and the response body arrive intact, every byte of the
+/// request body reaches the upstream, and the upstream sees the upstream authority
 /// in place of the client's.
 #[test]
 fn h2_request_reaches_an_h2_upstream_with_the_upstream_authority() {
     // Arrange
-    let upstream = start_h2_tls_upstream();
-    let srv = start_h2_proxy(upstream_service(upstream.port(), true), None);
+    let (upstream, srv) = start_h2_upstream_and_proxy();
     let client = H2Client::connect(srv.https_addr());
     let request = http::Request::builder()
         .method(http::Method::POST)
@@ -53,12 +51,11 @@ fn h2_request_reaches_an_h2_upstream_with_the_upstream_authority() {
 }
 
 /// Response trailers from an HTTP/2 upstream reach the HTTP/2 client after
-/// the body.
+/// the body. This pins Pingora behavior through Snakeway config.
 #[test]
 fn upstream_response_trailers_reach_the_h2_client() {
     // Arrange
-    let upstream = start_h2_tls_upstream();
-    let srv = start_h2_proxy(upstream_service(upstream.port(), true), None);
+    let (_upstream, srv) = start_h2_upstream_and_proxy();
     let client = H2Client::connect(srv.https_addr());
     let stream = client.get("/trailers", srv.https_addr());
     let (status, _) = stream

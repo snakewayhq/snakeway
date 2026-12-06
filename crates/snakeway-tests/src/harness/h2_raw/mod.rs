@@ -15,23 +15,12 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const FRAME_DATA: u8 = 0x0;
-pub const FRAME_HEADERS: u8 = 0x1;
-pub const FRAME_RST_STREAM: u8 = 0x3;
-pub const FRAME_SETTINGS: u8 = 0x4;
-pub const FRAME_PING: u8 = 0x6;
-pub const FRAME_GOAWAY: u8 = 0x7;
-pub const FRAME_WINDOW_UPDATE: u8 = 0x8;
+mod frame;
 
-pub const FLAG_END_STREAM: u8 = 0x1;
-pub const FLAG_END_HEADERS: u8 = 0x4;
-pub const FLAG_ACK: u8 = 0x1;
+pub use frame::*;
 
-/// The HTTP/2 connection preface that precedes the first frame.
-pub const CONNECTION_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-
-/// A raw h2 connection. Reads and writes are synchronous with the timeout
-/// the exchange budget implies.
+/// A raw h2 connection. Reads and writes are synchronous, and every read
+/// ends by the exchange deadline that `connect` sets.
 pub struct RawH2 {
     stream: rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
     deadline: Instant,
@@ -40,7 +29,8 @@ pub struct RawH2 {
 
 impl RawH2 {
     /// Connects over TLS with ALPN h2 and sends the connection preface and an
-    /// empty SETTINGS frame. Use [`RawH2::connect_with_bad_preface`] for the
+    /// empty SETTINGS frame. `timeout` bounds the whole exchange, so every
+    /// read ends by then. Use [`RawH2::connect_with_bad_preface`] for the
     /// preface abuse variant.
     pub fn connect(addr: &str, timeout: Duration) -> Self {
         let mut raw = Self::tls_only(addr, timeout);
@@ -151,32 +141,70 @@ impl RawH2 {
         self.write_frame(FRAME_WINDOW_UPDATE, 0, stream_id, &increment.to_be_bytes());
     }
 
-    /// Reads one frame. None when the peer closes or the deadline passes
-    /// first. TLS handshake bytes are drained transparently.
-    pub fn read_frame(&mut self) -> Option<(u8, u8, u32, Vec<u8>)> {
+    /// Reads one frame. None when the peer closes or the exchange deadline
+    /// passes first. TLS handshake bytes are drained transparently.
+    pub fn read_frame(&mut self) -> Option<RawFrame> {
         let mut header = [0u8; 9];
         self.read_all_raw(&mut header)?;
         let length = u32::from_be_bytes([0, header[0], header[1], header[2]]) as usize;
-        let frame_type = header[3];
-        let flags = header[4];
-        let stream_id =
-            u32::from_be_bytes([header[5], header[6], header[7], header[8]]) & 0x7fff_ffff;
         let mut payload = vec![0u8; length];
         if length > 0 {
             self.read_all_raw(&mut payload)?;
         }
-        Some((frame_type, flags, stream_id, payload))
+        Some(RawFrame {
+            kind: header[3],
+            flags: header[4],
+            stream_id: u32::from_be_bytes([header[5], header[6], header[7], header[8]])
+                & STREAM_ID_MASK,
+            payload,
+        })
+    }
+
+    /// Reads frames until `done` accepts the frames read so far, the peer
+    /// closes, or the exchange deadline passes. Returns every frame read.
+    pub fn read_frames_until(&mut self, done: impl Fn(&[RawFrame]) -> bool) -> Vec<RawFrame> {
+        let mut frames = Vec::new();
+        while !done(&frames) {
+            let Some(frame) = self.read_frame() else {
+                break;
+            };
+            frames.push(frame);
+        }
+        frames
+    }
+
+    /// Reads frames until the server resets a stream, sends GOAWAY, closes
+    /// the connection, or the exchange deadline passes.
+    pub fn read_until_server_ends(&mut self) -> ServerEnding {
+        while let Some(frame) = self.read_frame() {
+            match frame.kind {
+                FRAME_RST_STREAM => {
+                    return ServerEnding::StreamReset {
+                        stream_id: frame.stream_id,
+                        reason: frame.reset_reason(),
+                    };
+                }
+                FRAME_GOAWAY => {
+                    let (last_stream_id, reason) = frame.goaway_fields();
+                    return ServerEnding::GoAway {
+                        last_stream_id,
+                        reason,
+                    };
+                }
+                _ => {}
+            }
+        }
+        if self.peer_closed {
+            ServerEnding::Closed
+        } else {
+            ServerEnding::TimedOut
+        }
     }
 
     /// True when the last failed read ended because the peer closed the
     /// connection or reset it, and false when it ended on the read timeout.
     pub fn peer_closed(&self) -> bool {
         self.peer_closed
-    }
-
-    /// Returns the exchange deadline instant.
-    pub fn deadline(&self) -> Instant {
-        self.deadline
     }
 
     fn write_all_raw(&mut self, bytes: &[u8]) {
@@ -195,6 +223,14 @@ impl RawH2 {
     fn read_all_raw(&mut self, buf: &mut [u8]) -> Option<()> {
         let mut cursor = 0;
         while cursor < buf.len() {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            self.stream
+                .sock
+                .set_read_timeout(Some(remaining))
+                .expect("read timeout");
             match self.stream.read(&mut buf[cursor..]) {
                 Ok(0) => {
                     self.peer_closed = true;

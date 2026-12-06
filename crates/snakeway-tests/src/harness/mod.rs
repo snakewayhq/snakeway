@@ -5,6 +5,7 @@ pub mod acme;
 pub mod configdir;
 pub mod h2_client;
 pub mod h2_raw;
+pub mod panics;
 pub mod process;
 pub mod server;
 pub mod slow_client;

@@ -11,7 +11,7 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 /// Starts a proxy in front of the gRPC upstream and returns it with a
 /// runtime and a connected greeter client.
 fn greeter_through_proxy() -> (TestServer, tokio::runtime::Runtime, GreeterClient<Channel>) {
-    let srv = start_h2_proxy(upstream_service(start_grpc_upstream(), true), None);
+    let srv = start_h2_proxy(upstream_service(start_grpc_upstream(), true));
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let ca_pem = std::fs::read(CERT_ORIGIN_CA_PEM).expect("the test CA must be readable");
     let tls = ClientTlsConfig::new()
@@ -30,7 +30,8 @@ fn greeter_through_proxy() -> (TestServer, tokio::runtime::Runtime, GreeterClien
 }
 
 /// Every reply of a server streaming call reaches the client in order, and
-/// the stream ends with an OK status.
+/// the stream ends with an OK status, which arrives in the response
+/// trailers. This pins Pingora behavior through Snakeway config.
 #[test]
 fn server_streaming_grpc_call_is_proxied() {
     // Arrange
@@ -61,7 +62,7 @@ fn server_streaming_grpc_call_is_proxied() {
 }
 
 /// An error status from the upstream reaches the client with its code and
-/// message.
+/// message. This pins Pingora behavior through Snakeway config.
 #[test]
 fn upstream_grpc_error_status_reaches_the_client() {
     // Arrange

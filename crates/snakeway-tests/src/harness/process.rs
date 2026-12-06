@@ -41,6 +41,7 @@ pub struct ProxyProcess {
     pub pid: i32,
     /// The pid file path the config carries. Empty when the config has none.
     pub pid_file: PathBuf,
+    stderr_file: tempfile::NamedTempFile,
 }
 
 impl ProxyProcess {
@@ -49,11 +50,12 @@ impl ProxyProcess {
     /// config carries.
     pub fn start(config_dir: &Path, listener_port: u16, pid_file: PathBuf) -> Self {
         let bin = snakeway_bin();
+        let stderr_file = stderr_capture();
         let child = Command::new(&bin)
             .args(["run", "--config"])
             .arg(config_dir)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(stderr_target(&stderr_file))
             .spawn()
             .expect("failed to spawn snakeway");
         let pid = child.id() as i32;
@@ -75,7 +77,17 @@ impl ProxyProcess {
             child,
             pid,
             pid_file,
+            stderr_file,
         }
+    }
+
+    /// True when the process wrote a Rust panic message to stderr. A panic
+    /// in a connection task does not stop the listener, so a test that
+    /// checks only the served traffic cannot see it.
+    pub fn panicked(&self) -> bool {
+        std::fs::read_to_string(self.stderr_file.path())
+            .expect("failed to read the captured stderr")
+            .contains("panicked at")
     }
 
     /// Sends SIGTERM and waits for exit within `limit`. Returns false when
@@ -130,18 +142,20 @@ impl ProxyProcess {
     /// listener FDs from the running instance.
     pub fn start_upgrade_process(config_dir: &Path, pid_file: PathBuf) -> Self {
         let bin = snakeway_bin();
+        let stderr_file = stderr_capture();
         let child = Command::new(&bin)
             .args(["run", "--config"])
             .arg(config_dir)
             .arg("--upgrade")
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(stderr_target(&stderr_file))
             .spawn()
             .expect("failed to spawn upgrade process");
         Self {
             pid: child.id() as i32,
             child,
             pid_file,
+            stderr_file,
         }
     }
 }
@@ -152,6 +166,18 @@ impl Drop for ProxyProcess {
         let _ = self.child.wait();
         let _ = std::fs::remove_file(&self.pid_file);
     }
+}
+
+fn stderr_capture() -> tempfile::NamedTempFile {
+    tempfile::NamedTempFile::new().expect("failed to create the stderr capture file")
+}
+
+fn stderr_target(capture: &tempfile::NamedTempFile) -> Stdio {
+    Stdio::from(
+        capture
+            .reopen()
+            .expect("failed to open the stderr capture file"),
+    )
 }
 
 /// Sends a signal to a process id. Test-only helper around nix::kill.

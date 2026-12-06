@@ -126,20 +126,28 @@ impl ConfigBuilder {
     }
 
     /// Adds custom services behind a manual TLS listener that accepts HTTP/2.
-    pub fn with_custom_h2_tls_ingress(self, services: Vec<ServiceSpec>) -> Self {
-        self.with_custom_h2_tls_ingress_and_options(services, None)
+    pub fn with_custom_h2_tls_ingress(mut self, services: Vec<ServiceSpec>) -> Self {
+        let mut bind = Self::make_bind(true);
+        bind.enable_http2 = Located::detached(true);
+        let ingress_spec = IngressSpec {
+            bind: Some(Located::detached(bind)),
+            services: services.into_iter().map(Located::detached).collect(),
+            ..Default::default()
+        };
+        self.ingress_specs.push(ingress_spec);
+        self
     }
 
     /// Adds custom services behind a manual TLS listener that accepts HTTP/2
     /// with the given HTTP/2 options.
-    pub fn with_custom_h2_tls_ingress_and_options(
+    pub fn with_custom_h2_tls_ingress_with_http2_options(
         mut self,
         services: Vec<ServiceSpec>,
-        http2: Option<Http2Spec>,
+        http2: Http2Spec,
     ) -> Self {
         let mut bind = Self::make_bind(true);
         bind.enable_http2 = Located::detached(true);
-        bind.http2 = http2.map(Located::detached);
+        bind.http2 = Some(Located::detached(http2));
         let ingress_spec = IngressSpec {
             bind: Some(Located::detached(bind)),
             services: services.into_iter().map(Located::detached).collect(),

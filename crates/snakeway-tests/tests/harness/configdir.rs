@@ -23,6 +23,8 @@ fn minimal_config(pid_file: PathBuf) -> ProcessConfig {
     ProcessConfig {
         listener_port: 18080,
         upstream_ports: vec![19001, 19002],
+        upstream_tls: None,
+        route_path: "/api".to_string(),
         enable_http2: false,
         tls_manual: None,
         admin: None,
