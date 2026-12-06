@@ -67,8 +67,8 @@ impl ProxyHttp for RedirectProxy {
                 let mut resp = ResponseHeader::build(200, None)?;
                 resp.insert_header("Content-Type", "text/plain")?;
                 resp.insert_header("Content-Length", key_auth.len().to_string())?;
-                resp.insert_header("Connection", "close")?;
 
+                session.set_keepalive(None);
                 session.write_response_header(Box::new(resp), false).await?;
                 let body = Bytes::from(key_auth);
                 session.write_response_body(Some(body), true).await?;
@@ -91,9 +91,11 @@ impl ProxyHttp for RedirectProxy {
             .unwrap_or("/");
         let location = format!("https://{}{}", self.destination, path_and_query);
         resp.insert_header("Location", &location)?;
-        resp.insert_header("Connection", "close")?;
         resp.insert_header("Content-Length", "0")?;
 
+        // Pingora writes the Connection header from the session keepalive
+        // state and replaces a Connection header set on the response.
+        session.set_keepalive(None);
         session.write_response_header(Box::new(resp), true).await?;
 
         Ok(true)

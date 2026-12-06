@@ -13,4 +13,5 @@ mod http_replay;
 mod net;
 mod otel;
 mod proxy;
+mod reliability;
 mod traffic;
