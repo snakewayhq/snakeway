@@ -158,3 +158,50 @@ fn classify(buf: &[u8]) -> Option<ProbeOutcome> {
         _ => None,
     }
 }
+
+/// What a completed rustls handshake negotiated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Negotiated {
+    pub version: rustls::ProtocolVersion,
+    /// The ALPN protocol the server chose, or None when it chose none.
+    pub alpn: Option<Vec<u8>>,
+}
+
+/// Completes a TLS handshake with a rustls client limited to `version`,
+/// offering `alpn` in order, and reports what was negotiated. The error
+/// carries the handshake failure as text.
+pub fn handshake(
+    port: u16,
+    version: &'static rustls::SupportedProtocolVersion,
+    alpn: &[&[u8]],
+) -> Result<Negotiated, String> {
+    use rustls::pki_types::ServerName;
+    use std::sync::Arc;
+
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[version])
+        .expect("protocol version")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(crate::h2_over_tls::NoCertVerify))
+        .with_no_client_auth();
+    config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
+
+    let server_name = ServerName::try_from(crate::constants::TEST_HOST).expect("server name");
+    let mut connection =
+        rustls::ClientConnection::new(Arc::new(config), server_name).expect("client connection");
+    let mut tcp = TcpStream::connect(("127.0.0.1", port)).expect("failed to connect");
+    tcp.set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    while connection.is_handshaking() {
+        connection
+            .complete_io(&mut tcp)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(Negotiated {
+        version: connection
+            .protocol_version()
+            .expect("a completed handshake has a version"),
+        alpn: connection.alpn_protocol().map(<[u8]>::to_vec),
+    })
+}

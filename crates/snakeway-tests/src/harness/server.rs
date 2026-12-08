@@ -341,6 +341,20 @@ fn events() -> Arc<Mutex<Vec<CapturedEvent>>> {
         .clone()
 }
 
+/// The `message` field of every tracing event captured since the last
+/// server start, in order. Nextest runs each test in its own process, so the
+/// messages belong to one test.
+pub fn captured_messages() -> Vec<String> {
+    events()
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|event| event.fields.iter())
+        .filter(|(name, _)| name == "message")
+        .map(|(_, value)| value.clone())
+        .collect()
+}
+
 /// Allocate a free port on localhost.
 /// This is required to avoid port collisions when running tests in parallel.
 pub fn free_port() -> u16 {

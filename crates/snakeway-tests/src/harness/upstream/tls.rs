@@ -97,7 +97,31 @@ pub fn start_unix_https_upstream(path: &std::path::Path, cert_pem: &str, key_pem
 /// A self-signed certificate for an upstream, so no system trust store holds it.
 /// Returns the cert and key PEM strings.
 pub fn generate_upstream_identity() -> (String, String) {
-    let generated = rcgen::generate_simple_self_signed(vec![TEST_HOST.into()])
-        .expect("failed to generate upstream certificate");
-    (generated.cert.pem(), generated.signing_key.serialize_pem())
+    generate_upstream_identity_for(TEST_HOST)
+}
+
+/// A self-signed upstream certificate valid only for `hostname`.
+/// Returns the cert and key PEM strings.
+pub fn generate_upstream_identity_for(hostname: &str) -> (String, String) {
+    let params = rcgen::CertificateParams::new(vec![hostname.to_string()])
+        .expect("failed to build upstream certificate parameters");
+    self_signed_pem(params)
+}
+
+/// A self-signed upstream certificate for the test host whose validity ended
+/// on 2020-01-01. Returns the cert and key PEM strings.
+pub fn generate_expired_upstream_identity() -> (String, String) {
+    let mut params = rcgen::CertificateParams::new(vec![TEST_HOST.to_string()])
+        .expect("failed to build upstream certificate parameters");
+    params.not_before = rcgen::date_time_ymd(2019, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2020, 1, 1);
+    self_signed_pem(params)
+}
+
+fn self_signed_pem(params: rcgen::CertificateParams) -> (String, String) {
+    let key = rcgen::KeyPair::generate().expect("failed to generate upstream key");
+    let cert = params
+        .self_signed(&key)
+        .expect("failed to sign upstream certificate");
+    (cert.pem(), key.serialize_pem())
 }

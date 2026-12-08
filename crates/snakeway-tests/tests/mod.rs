@@ -15,4 +15,5 @@ mod net;
 mod otel;
 mod proxy;
 mod reliability;
+mod tls;
 mod traffic;

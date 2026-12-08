@@ -6,6 +6,7 @@
 //! exception is [`start_http_upstream_on`], which exists for tests where the
 //! proxy already carries a port and the upstream comes up later.
 
+mod alpn;
 mod counting;
 mod echo;
 mod fault;
@@ -15,6 +16,7 @@ mod plain;
 mod tls;
 mod ws;
 
+pub use alpn::{AlpnRecordingUpstream, start_alpn_recording_upstream};
 pub use counting::CountingUpstream;
 pub use echo::start_http_upstream_that_echoes;
 pub use fault::CaptureUpstream;
@@ -50,7 +52,9 @@ pub use plain::start_http_upstream_that_returns_5xx;
 pub use plain::start_http_upstream_with_large_response;
 pub use plain::start_slow_http_upstream;
 pub use plain::start_unix_http_upstream;
+pub use tls::generate_expired_upstream_identity;
 pub use tls::generate_upstream_identity;
+pub use tls::generate_upstream_identity_for;
 pub use tls::start_https_upstream;
 pub use tls::start_unix_https_upstream;
 pub use ws::start_ws_upstream;
