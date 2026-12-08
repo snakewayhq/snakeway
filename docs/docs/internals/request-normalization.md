@@ -50,12 +50,14 @@ HTTP/1.1 requests follow RFC 9110 and RFC 9112, and HTTP/2 requests follow RFC 9
 - Header names are lowercased.
 - Duplicate headers fold into a single comma separated value.
   `Cookie` fields fold with `; ` instead, because a cookie parser reads a comma as part of a cookie value.
-  An HTTP/2 client may split its cookies into one field per cookie, and an HTTP/1.1 upstream receives them as one `Cookie` header.
-- In HTTP/1.1, the hop-by-hop headers `Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, and `Transfer-Encoding`, and any header named in the `Connection` header, are stripped and never forwarded.
+  An HTTP/2 client may split its cookies into one field per cookie.
+  An HTTP/1.1 upstream receives them as one `Cookie` header.
+- In HTTP/1.1, the hop-by-hop headers `Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, and `Transfer-Encoding`, and any header listed in the `Connection` header, are stripped and never forwarded.
   An `Upgrade` header starts the upgrade path instead.
 - In HTTP/2, the connection-specific headers are rejected.
   The one exception is `te: trailers`, which HTTP/2 allows.
-  It reaches an HTTP/2 upstream once, and it is removed before an HTTP/1.1 upstream, because TE is hop-by-hop in HTTP/1.1.
+  An HTTP/2 upstream receives it once.
+  The proxy removes it before an HTTP/1.1 upstream, because TE is hop-by-hop in HTTP/1.1.
 - `Trailer` is an end-to-end header and is forwarded in both protocols.
 - A request with both `Transfer-Encoding` and `Content-Length` is rejected, because the two headers disagree about where the message ends.
 - Duplicate `Content-Length` headers with differing values are rejected for the same reason.

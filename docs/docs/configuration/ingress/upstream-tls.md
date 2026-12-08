@@ -66,6 +66,17 @@ For example, this command prints the SAN entries of a certificate:
 openssl x509 -in upstream.pem -noout -ext subjectAltName
 ```
 
+### The certificate must be within its validity period
+
+Sometimes an upstream that worked yesterday fails the TLS handshake today.
+An expired upstream certificate fails the handshake, even when `ca_file` holds that certificate.
+The proxy log reports "certificate expired".
+To check the validity period of a certificate, run:
+
+```sh
+openssl x509 -in upstream.pem -noout -dates
+```
+
 ### The upstream certificate must not be a CA certificate
 
 Sometimes you trust a self-signed upstream by putting its own certificate in `ca_file`.
