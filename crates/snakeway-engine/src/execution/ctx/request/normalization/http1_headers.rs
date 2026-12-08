@@ -1,4 +1,5 @@
 use crate::execution::ctx::request::NormalizedHeaders;
+use crate::execution::ctx::request::normalization::headers::fold_separator;
 use crate::execution::ctx::request::normalization::{NormalizationOutcome, RewriteReason};
 use http::{HeaderMap, HeaderValue};
 use smallvec::SmallVec;
@@ -117,13 +118,11 @@ pub(crate) fn normalize_http1_headers(raw: &HeaderMap) -> NormalizationOutcome<N
         };
 
         // RFC 9110 §5.3: Multiple header fields with the same name can be combined into a single
-        // field with comma-separated values. This is semantically equivalent for most headers.
-        // NOTE: Some headers (e.g., Set-Cookie) have special semantics and should not be folded,
-        // but those are response headers. For request headers, comma-folding is generally safe.
+        // field. `fold_separator` picks the separator, because Cookie does not use list syntax.
         match out.get_mut(canonical_name) {
             Some(existing) => {
                 let merged = match existing.to_str() {
-                    Ok(e) => format!("{}, {}", e, trimmed),
+                    Ok(e) => format!("{e}{}{trimmed}", fold_separator(name_str)),
                     Err(_) => return NormalizationOutcome::reject_for_header_encoding_violation(),
                 };
 
@@ -163,9 +162,10 @@ pub(crate) fn normalize_http1_headers(raw: &HeaderMap) -> NormalizationOutcome<N
 /// - Proxy-Authenticate: Proxy authentication challenge
 /// - Proxy-Authorization: Proxy authentication credentials
 /// - TE: Transfer codings the client is willing to accept (except "trailers")
-/// - Trailer: Indicates which headers are present in the trailer
 /// - Transfer-Encoding: Encoding transformations applied to the message body
 /// - Upgrade: Requests protocol upgrade
+///
+/// Trailer is not one of them. It is an end-to-end field (RFC 9110 §6.6.2).
 ///
 /// # Arguments
 /// * `name` - The header name in lowercase for case-insensitive comparison
@@ -181,7 +181,6 @@ fn is_standard_hop_by_hop(name: &str) -> bool {
             | "proxy-authenticate"
             | "proxy-authorization"
             | "te"
-            | "trailer"
             | "transfer-encoding"
             | "upgrade"
     )
@@ -404,6 +403,27 @@ mod tests {
                 ("x-c", "3"),
             ],
             &[("host", "example.com"), ("x-c", "3")],
+            RewriteReason::HeaderCanonicalization,
+        );
+    }
+
+    #[test]
+    fn accept_trailer_as_an_end_to_end_field() {
+        assert_accept_http1_headers(
+            &[("host", "example.com"), ("trailer", "x-checksum")],
+            &[("host", "example.com"), ("trailer", "x-checksum")],
+        );
+    }
+
+    #[test]
+    fn rewrite_fold_cookie_fields_with_a_semicolon() {
+        assert_rewrite_http1_headers(
+            &[
+                ("host", "example.com"),
+                ("cookie", "a=1"),
+                ("cookie", "b=2"),
+            ],
+            &[("host", "example.com"), ("cookie", "a=1; b=2")],
             RewriteReason::HeaderCanonicalization,
         );
     }

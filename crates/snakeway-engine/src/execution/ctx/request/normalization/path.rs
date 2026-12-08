@@ -26,6 +26,14 @@ pub(crate) fn normalize_path(path: &str) -> NormalizationOutcome<NormalizedPath>
         };
     }
 
+    // Reject the percent-encoded form of the same byte. The path is not
+    // percent-decoded here, so the encoded NUL must be refused by name.
+    if path.contains("%00") {
+        return NormalizationOutcome::Reject {
+            reason: RejectReason::InvalidUtf8,
+        };
+    }
+
     // Treat empty as root (and canonicalize to root).
     if path.is_empty() {
         return NormalizationOutcome::Rewrite {
@@ -304,6 +312,11 @@ mod tests {
     #[test]
     fn reject_nested_escape() {
         assert_reject("/a/../../b", RejectReason::PathTraversal);
+    }
+
+    #[test]
+    fn reject_encoded_nul() {
+        assert_reject("/api/%00secret", RejectReason::InvalidUtf8);
     }
 
     //-----------------------------------------------------------------------------

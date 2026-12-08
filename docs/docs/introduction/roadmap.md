@@ -309,6 +309,17 @@ Pluggable storage (supported by Pingora):
 Background probe model (HTTP/TCP) independent of request traffic.
 Passive health checks already exist.
 
+### HTTP/1.1 pipelining
+
+An explicit listener setting, off by default, that enables Pingora's opt-in pipelining so pipelined requests are answered in order on the same connection.
+
+### Upstream HTTP/2 receive windows
+
+Upstream settings for the HTTP/2 stream and connection receive windows that Snakeway opens toward an upstream.
+Pingora supports both and uses 8 MiB when they are unset.
+The window bounds how much response data the proxy holds for a client that reads slowly, so a smaller window lowers
+memory use, and a larger one raises throughput on links with a high bandwidth-delay product.
+
 ### Additional certificate management
 
 - PostgreSQL and/or S3 certificate stores

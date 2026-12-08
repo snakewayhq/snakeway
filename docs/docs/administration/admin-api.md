@@ -213,9 +213,9 @@ curl http://localhost:8081/admin/stats
 | Metric            | Description                                                              |
 |-------------------|--------------------------------------------------------------------------|
 | `active_requests` | Number of requests currently in flight.                                  |
-| `total_requests`  | Cumulative requests handled for this service. A reload keeps the count when the service and its upstreams stay in the configuration. |
-| `total_successes` | Requests that resulted in a successful response (typically 2xx and 3xx). |
-| `total_failures`  | Requests that resulted in an error (4xx, 5xx, or connection failures).   |
+| `total_requests`  | Cumulative upstream attempts for this service. A request that Snakeway retries on a new connection counts once for each attempt. A reload keeps the count when the service and its upstreams stay in the configuration. |
+| `total_successes` | Attempts that ended with an upstream response that is not a failure. |
+| `total_failures`  | Attempts that ended in a [failure](../configuration/ingress/circuit-breaker.md#what-counts-as-a-failure). An attempt that ends without an outcome for the upstream counts in `total_requests` only. |
 
 ### `POST /admin/reload`
 

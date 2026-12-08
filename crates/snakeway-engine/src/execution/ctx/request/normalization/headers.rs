@@ -24,6 +24,15 @@ pub fn normalize_headers(
     }
 }
 
+/// The separator that joins two fields of the same request header into one.
+///
+/// Cookie fields join with "; " (RFC 9113 §8.2.3, RFC 6265 §5.4), because a
+/// cookie parser reads a comma as part of a cookie value. Every other field
+/// joins as a list with ", " (RFC 9110 §5.3).
+pub(super) fn fold_separator(name: &str) -> &'static str {
+    if name == "cookie" { "; " } else { ", " }
+}
+
 #[cfg(test)]
 mod tests {
     use http::{HeaderName, HeaderValue};

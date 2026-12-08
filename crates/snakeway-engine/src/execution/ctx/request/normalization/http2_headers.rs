@@ -1,4 +1,5 @@
 use crate::execution::ctx::request::NormalizedHeaders;
+use crate::execution::ctx::request::normalization::headers::fold_separator;
 use crate::execution::ctx::request::normalization::{
     NormalizationOutcome, RejectReason, RewriteReason,
 };
@@ -17,7 +18,7 @@ use http::{HeaderMap, HeaderValue};
 /// # HTTP/2-Specific Rules
 /// - Header field names MUST be lowercase (RFC 9113 §8.2.1)
 /// - Connection-specific headers (Connection, Keep-Alive, Proxy-Authenticate,
-///   Proxy-Authorization, Transfer-Encoding, Upgrade, Trailer) are forbidden (RFC 9113 §8.2.2)
+///   Proxy-Authorization, Transfer-Encoding, Upgrade) are forbidden (RFC 9113 §8.2.2)
 /// - The TE header is only allowed with value "trailers" (RFC 9113 §8.2.1.2)
 /// - HTTP/2 does not support obs-fold (obsolete line folding)
 ///
@@ -83,6 +84,10 @@ pub(crate) fn normalize_http2_headers(raw: &HeaderMap) -> NormalizationOutcome<N
 
         // RFC 9110 §5.3: Fold duplicate headers
         match out.get_mut(name) {
+            // TE may only be "trailers" here, so a second TE field adds nothing.
+            Some(_) if name_str == "te" => {
+                rewritten = true;
+            }
             Some(existing) => {
                 // RFC 9110 §5.3:
                 // Multiple request header fields with the same name may be combined
@@ -97,7 +102,7 @@ pub(crate) fn normalize_http2_headers(raw: &HeaderMap) -> NormalizationOutcome<N
                 // We must re-validate the existing value before merging to ensure it
                 // remains valid ASCII and does not contain illegal bytes (e.g., NUL).
                 let merged = match existing.to_str() {
-                    Ok(e) => format!("{}, {}", e, trimmed),
+                    Ok(e) => format!("{e}{}{trimmed}", fold_separator(name_str)),
                     Err(_) => {
                         // Existing header value failed UTF-8 / ASCII validation.
                         // This indicates malformed input and must be rejected.
@@ -154,7 +159,8 @@ pub(crate) fn normalize_http2_headers(raw: &HeaderMap) -> NormalizationOutcome<N
 /// - Proxy-Authorization: Connection-specific proxy credentials
 /// - Transfer-Encoding: HTTP/2 has built-in framing, making this obsolete
 /// - Upgrade: Protocol upgrade is handled differently in HTTP/2
-/// - Trailer: Trailers are handled via special HTTP/2 frames
+///
+/// Trailer is not one of them. It is an end-to-end field (RFC 9110 §6.6.2).
 ///
 /// # Arguments
 /// * `name` - The header name in lowercase (HTTP/2 requires lowercase header names)
@@ -172,7 +178,6 @@ fn is_http2_forbidden_header(name: &str) -> bool {
             | "proxy-authorization"
             | "transfer-encoding"
             | "upgrade"
-            | "trailer"
     )
 }
 
@@ -299,6 +304,11 @@ mod tests {
         assert_accept_http2_headers(&[("te", "trailers")], &[("te", "trailers")]);
     }
 
+    #[test]
+    fn accept_trailer_as_an_end_to_end_field() {
+        assert_accept_http2_headers(&[("trailer", "x-checksum")], &[("trailer", "x-checksum")]);
+    }
+
     //-----------------------------------------------------------------------------
     // Reject
     //-----------------------------------------------------------------------------
@@ -348,6 +358,24 @@ mod tests {
         assert_rewrite_http2_headers(
             &[("x-test", "a"), ("x-test", "b")],
             &[("x-test", "a, b")],
+            RewriteReason::HeaderCanonicalization,
+        );
+    }
+
+    #[test]
+    fn rewrite_fold_split_cookie_fields_with_a_semicolon() {
+        assert_rewrite_http2_headers(
+            &[("cookie", "a=1"), ("cookie", "b=2")],
+            &[("cookie", "a=1; b=2")],
+            RewriteReason::HeaderCanonicalization,
+        );
+    }
+
+    #[test]
+    fn rewrite_fold_duplicate_te_trailers_to_one_value() {
+        assert_rewrite_http2_headers(
+            &[("te", "trailers"), ("te", "trailers")],
+            &[("te", "trailers")],
             RewriteReason::HeaderCanonicalization,
         );
     }

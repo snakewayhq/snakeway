@@ -125,6 +125,38 @@ impl ConfigBuilder {
         self
     }
 
+    /// Adds custom services behind a manual TLS listener that accepts HTTP/2.
+    pub fn with_custom_h2_tls_ingress(mut self, services: Vec<ServiceSpec>) -> Self {
+        let mut bind = Self::make_bind(true);
+        bind.enable_http2 = Located::detached(true);
+        let ingress_spec = IngressSpec {
+            bind: Some(Located::detached(bind)),
+            services: services.into_iter().map(Located::detached).collect(),
+            ..Default::default()
+        };
+        self.ingress_specs.push(ingress_spec);
+        self
+    }
+
+    /// Adds custom services behind a manual TLS listener that accepts HTTP/2
+    /// with the given HTTP/2 options.
+    pub fn with_custom_h2_tls_ingress_with_http2_options(
+        mut self,
+        services: Vec<ServiceSpec>,
+        http2: Http2Spec,
+    ) -> Self {
+        let mut bind = Self::make_bind(true);
+        bind.enable_http2 = Located::detached(true);
+        bind.http2 = Some(Located::detached(http2));
+        let ingress_spec = IngressSpec {
+            bind: Some(Located::detached(bind)),
+            services: services.into_iter().map(Located::detached).collect(),
+            ..Default::default()
+        };
+        self.ingress_specs.push(ingress_spec);
+        self
+    }
+
     pub fn with_http_ingress(mut self) -> Self {
         let bind = Self::make_bind(false);
         let service = Self::make_service_spec();
@@ -252,5 +284,36 @@ impl ConfigBuilder {
             ],
             ..Default::default()
         }
+    }
+
+    /// A service spec with exactly one upstream, so a forwarding assertion
+    /// observes the echo of the one upstream rather than an
+    /// arbitrary member of a load balancing pool.
+    pub fn make_single_upstream_service_spec(port: i64) -> ServiceSpec {
+        ServiceSpec {
+            name: Located::detached("api".to_string()),
+            routes: vec![Located::detached(ServiceRouteSpec {
+                hosts: vec![Located::detached(TEST_HOST.to_string())],
+                path: Located::detached(ROUTE_PATH_API.to_string()),
+                ..Default::default()
+            })],
+            upstreams: vec![Located::detached(Self::make_tcp_upstream(port, false))],
+            ..Default::default()
+        }
+    }
+
+    /// Adds a single upstream service behind the plain HTTP listener. The
+    /// upstream port is the caller's (typically a counting or echo upstream
+    /// that already bound the port).
+    pub fn with_single_upstream_ingress(mut self, port: i64) -> Self {
+        let bind = Self::make_bind(false);
+        let service = Self::make_single_upstream_service_spec(port);
+        let ingress_spec = IngressSpec {
+            bind: Some(Located::detached(bind)),
+            services: vec![Located::detached(service)],
+            ..Default::default()
+        };
+        self.ingress_specs.push(ingress_spec);
+        self
     }
 }

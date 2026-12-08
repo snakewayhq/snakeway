@@ -20,7 +20,7 @@ use smallvec::SmallVec;
 ///
 /// # Normalization Behavior
 /// The function performs the following normalizations:
-/// 1. Rejects queries containing null bytes (`\0`)
+/// 1. Rejects queries containing null bytes (`\0` or `%00`)
 /// 2. Decodes percent-encoded unreserved characters (e.g., `%41` → `A`)
 /// 3. Preserves percent-encoding for reserved and non-ASCII characters
 /// 4. Sorts query parameters by key-value pairs for canonical ordering
@@ -35,7 +35,9 @@ pub(crate) fn normalize_query(query: &str) -> NormalizationOutcome<CanonicalQuer
         return NormalizationOutcome::Accept(CanonicalQuery::default());
     }
 
-    if query.as_bytes().contains(&0) {
+    // `%00` is preserved by the percent-decode below because NUL is not an
+    // unreserved character, so the encoded form must be refused by name.
+    if query.as_bytes().contains(&0) || query.contains("%00") {
         return NormalizationOutcome::Reject {
             reason: RejectReason::InvalidQueryEncoding,
         };
@@ -384,5 +386,15 @@ mod tests {
     #[test]
     fn reject_nul_in_query() {
         assert_reject_query("a=1\0", RejectReason::InvalidQueryEncoding);
+    }
+
+    #[test]
+    fn reject_encoded_nul_in_query_value() {
+        assert_reject_query("a=%00secret", RejectReason::InvalidQueryEncoding);
+    }
+
+    #[test]
+    fn reject_encoded_nul_in_query_key() {
+        assert_reject_query("%00a=1", RejectReason::InvalidQueryEncoding);
     }
 }

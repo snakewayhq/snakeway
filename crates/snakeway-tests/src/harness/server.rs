@@ -1,6 +1,6 @@
 use crate::constants::{ADMIN_TOKEN, FIXTURES_CONFIG_DIR, TEST_HOST};
 use crate::harness::replay_http::replay_http_fixture;
-use crate::harness::runtime_patch::patch_runtime;
+use crate::harness::runtime_patch::{patch_listener_ports_only, patch_paths, patch_runtime};
 use crate::harness::upstream::{
     start_grpc_upstream, start_http_upstream, start_http_upstream_that_echoes_headers,
     start_http_upstream_that_echoes_request_line, start_http_upstream_that_reads_request,
@@ -102,6 +102,33 @@ impl TestServer {
         F: FnMut() -> u16,
     {
         Self::start_with_config_and_metrics(cfg, start_upstream, None)
+    }
+
+    /// Builds the server against a config whose upstream endpoints already
+    /// point at the ports the test owns, starting nothing upstream. Use it
+    /// for tests that hold their own upstream handles, such as the counting
+    /// upstream or a fault upstream.
+    pub fn start_with_bound_upstreams(cfg: &mut RuntimeConfig) -> Self {
+        // Initialize tracing (this must happen first).
+        let events = events();
+        init_test_tracing(events.clone());
+        events.lock().unwrap().clear();
+
+        // Allocate free ports only for non-redirect listeners.
+        let listener_ports = cfg
+            .listeners
+            .iter()
+            .filter(|l| l.redirect.is_none())
+            .map(|_| free_port())
+            .collect::<Vec<_>>();
+        patch_listener_ports_only(cfg, &listener_ports);
+        patch_paths(cfg);
+
+        let server = ControlPlaneServer::build(None, cfg.clone(), false)
+            .expect("failed to build snakeway server");
+        let running = server.run_background();
+
+        Self::from_config(cfg, Some(running))
     }
 
     pub fn start_with_config_and_metrics<F>(
@@ -253,7 +280,7 @@ impl TestServer {
     }
 
     /// Returns the first configured listener port.
-    pub fn port(self) -> u16 {
+    pub fn port(&self) -> u16 {
         self.base_url()
             .port_or_known_default()
             .expect("invalid port")
@@ -312,6 +339,20 @@ fn events() -> Arc<Mutex<Vec<CapturedEvent>>> {
     EVENTS
         .get_or_init(|| Arc::new(Mutex::new(Vec::new())))
         .clone()
+}
+
+/// The `message` field of every tracing event captured since the last
+/// server start, in order. Nextest runs each test in its own process, so the
+/// messages belong to one test.
+pub fn captured_messages() -> Vec<String> {
+    events()
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|event| event.fields.iter())
+        .filter(|(name, _)| name == "message")
+        .map(|(_, value)| value.clone())
+        .collect()
 }
 
 /// Allocate a free port on localhost.
